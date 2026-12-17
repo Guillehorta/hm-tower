@@ -7,29 +7,32 @@
       "properties": {
         "id": { "type": "string" },
         "name": { "type": "string" },
+        "cpf": { "type": "string" },
+        "phone": { "type": "string" },
         "email": { "type": "string", "format": "email" },
         "role": { "type": "string", "enum": ["Administrador", "Gestor", "Usuário"] },
-        "companies": { "type": "array", "items": { "type": "string" } },
-        "projects": { "type": "array", "items": { "type": "string" } },
+        "companies": { "type": "array" },
+        "projects": { "type": "array" },
         "createdAt": { "type": "number" }
       },
-      "required": ["id", "name", "email", "role"]
+      "required": ["id", "name", "email", "role", "createdAt"]
     },
     "Company": {
       "title": "Empresa",
-      "description": "Dados das empresas cadastradas.",
+      "description": "Dados das empresas cadastradas pelo usuário.",
       "type": "object",
       "properties": {
         "id": { "type": "string" },
         "name": { "type": "string" },
         "cnpj": { "type": "string" },
+        "ownerId": { "type": "string" },
         "createdAt": { "type": "number" }
       },
-      "required": ["id", "name", "cnpj"]
+      "required": ["id", "name", "cnpj", "ownerId", "createdAt"]
     },
     "Project": {
       "title": "Obra/Projeto",
-      "description": "Dados das obras, incluindo estrutura de custo e mapeamento FVS.",
+      "description": "Dados das obras do usuário, incluindo estrutura de custo e mapeamento FVS.",
       "type": "object",
       "properties": {
         "id": { "type": "string" },
@@ -39,40 +42,157 @@
         "constructionUnits": { "type": "array" },
         "costStructure": { "type": "array" },
         "fvsMapping": { "type": "object" },
-        "teams": { "type": "array", "items": { "type": "string" } },
+        "teams": { "type": "array" },
+        "city": { "type": "string" },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "managerId": { "type": "string" },
+        "ownerId": { "type": "string" },
         "createdAt": { "type": "number" }
       },
-      "required": ["id", "name", "status"]
+      "required": ["id", "name", "status", "ownerId", "createdAt"]
     },
     "Employee": {
       "title": "Funcionário",
-      "description": "Dados dos colaboradores e prestadores de serviço.",
+      "description": "Dados dos colaboradores cadastrados pelo usuário.",
       "type": "object",
       "properties": {
         "id": { "type": "string" },
         "name": { "type": "string" },
         "role": { "type": "string" },
+        "jobFunction": { "type": "string" },
+        "department": { "type": "string" },
+        "company": { "type": "string" },
+        "projects": { "type": "array" },
+        "admissionDate": { "type": "string" },
         "cpf": { "type": "string" },
+        "birthDate": { "type": "string" },
+        "regime": { "type": "string", "enum": ["CLT", "Diarista", "Empreiteiro"] },
         "status": { "type": "string", "enum": ["Ativo", "Inativo"] },
-        "project": { "type": "string" },
         "photoBase64": { "type": "string" },
+        "ownerId": { "type": "string" },
         "createdAt": { "type": "number" }
       },
-      "required": ["id", "name", "cpf", "status"]
+      "required": ["id", "name", "cpf", "status", "ownerId", "createdAt"]
+    },
+    "Supplier": {
+      "title": "Fornecedor",
+      "description": "Fornecedores e prestadores de serviço cadastrados pelo usuário.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "type": { "type": "string", "enum": ["PF", "PJ"] },
+        "document": { "type": "string" },
+        "email": { "type": "string" },
+        "phone": { "type": "string" },
+        "contractDate": { "type": "string" },
+        "bankInfo": { "type": "object" },
+        "projects": { "type": "array" },
+        "ownerId": { "type": "string" },
+        "createdAt": { "type": "number" }
+      },
+      "required": ["id", "name", "type", "document", "ownerId", "createdAt"]
+    },
+    "Contract": {
+      "title": "Contrato",
+      "description": "Contratos de prestação de serviço vinculados às obras do usuário.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "number": { "type": "string" },
+        "companyId": { "type": "string" },
+        "projectId": { "type": "string" },
+        "supplierName": { "type": "string" },
+        "description": { "type": "string" },
+        "items": { "type": "array" },
+        "ownerId": { "type": "string" },
+        "createdAt": { "type": "number" }
+      },
+      "required": ["id", "number", "projectId", "supplierName", "ownerId", "createdAt"]
+    },
+    "ContractMeasurement": {
+      "title": "Medição de Contrato",
+      "description": "Boletins de medição periódica dos contratos do usuário.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "contractId": { "type": "string" },
+        "measurementNumber": { "type": "number" },
+        "date": { "type": "string" },
+        "items": { "type": "array" },
+        "extraItems": { "type": "array" },
+        "observations": { "type": "string" },
+        "status": { "type": "string", "enum": ["draft", "completed"] },
+        "ownerId": { "type": "string" },
+        "createdAt": { "type": "number" }
+      },
+      "required": ["id", "contractId", "measurementNumber", "date", "status", "ownerId", "createdAt"]
+    },
+    "JobFunction": {
+      "title": "Função de Trabalho",
+      "description": "Funções/cargos operacionais cadastrados pelo usuário.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "ownerId": { "type": "string" },
+        "createdAt": { "type": "number" }
+      },
+      "required": ["id", "name", "ownerId", "createdAt"]
+    },
+    "LaborTracking": {
+      "title": "Apontamento de Mão de Obra",
+      "description": "Alocação diária de executantes em unidades e serviços da obra.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "employeeId": { "type": "string" },
+        "executorType": { "type": "string", "enum": ["Colaborador", "Prestador de Serviço"] },
+        "projectId": { "type": "string" },
+        "date": { "type": "string" },
+        "presence": { "type": "string", "enum": ["Presente", "Ausente"] },
+        "team": { "type": "string" },
+        "selections": { "type": "array" },
+        "costStructureSelections": { "type": "array" },
+        "ownerId": { "type": "string" },
+        "createdAt": { "type": "number" }
+      },
+      "required": ["id", "employeeId", "executorType", "projectId", "date", "selections", "ownerId", "createdAt"]
+    },
+    "DailyMeasurement": {
+      "title": "Medição Diária",
+      "description": "Fechamento de diárias por período.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "companyName": { "type": "string" },
+        "projectName": { "type": "string" },
+        "startDate": { "type": "string" },
+        "endDate": { "type": "string" },
+        "entries": { "type": "array" },
+        "status": { "type": "string", "enum": ["draft", "completed"] },
+        "ownerId": { "type": "string" },
+        "createdAt": { "type": "number" }
+      },
+      "required": ["id", "companyName", "projectName", "startDate", "endDate", "status", "ownerId", "createdAt"]
     },
     "FVS": {
       "title": "Ficha de Verificação de Serviço",
-      "description": "Modelos de checklists de qualidade.",
+      "description": "Modelos de checklists de qualidade do usuário.",
       "type": "object",
       "properties": {
         "id": { "type": "string" },
         "code": { "type": "string" },
         "name": { "type": "string" },
+        "isControlled": { "type": "boolean" },
         "revision": { "type": "string" },
+        "instructionFile": { "type": "object" },
         "items": { "type": "array" },
+        "ownerId": { "type": "string" },
         "createdAt": { "type": "number" }
       },
-      "required": ["id", "name", "revision"]
+      "required": ["id", "code", "name", "ownerId", "createdAt"]
     },
     "TimeLog": {
       "title": "Registro de Ponto",
@@ -81,14 +201,16 @@
       "properties": {
         "id": { "type": "string" },
         "employeeId": { "type": "string" },
+        "employeeName": { "type": "string" },
         "type": { "type": "string", "enum": ["ENTRADA", "SAÍDA"] },
         "timestamp": { "type": "number" },
         "location": { "type": "object" },
         "capturedPhoto": { "type": "string" },
         "verified": { "type": "boolean" },
-        "confidence": { "type": "number" }
+        "confidence": { "type": "number" },
+        "ownerId": { "type": "string" }
       },
-      "required": ["id", "employeeId", "type", "timestamp"]
+      "required": ["id", "employeeId", "employeeName", "type", "timestamp", "ownerId"]
     },
     "ServiceExecution": {
       "title": "Execução de Serviço",
@@ -101,10 +223,15 @@
         "componentPath": { "type": "string" },
         "fvsResults": { "type": "object" },
         "fvsPhotos": { "type": "object" },
+        "startDatePlanned": { "type": "string" },
+        "endDatePlanned": { "type": "string" },
         "startDateReal": { "type": "string" },
-        "endDateReal": { "type": "string" }
+        "endDateReal": { "type": "string" },
+        "status": { "type": "string", "enum": ["Nao Iniciado", "Iniciado", "Concluido"] },
+        "ownerId": { "type": "string" },
+        "createdAt": { "type": "number" }
       },
-      "required": ["id", "projectId", "servicePath"]
+      "required": ["id", "projectId", "servicePath", "componentPath", "ownerId"]
     },
     "WeatherLog": {
       "title": "Registro de Clima",
@@ -118,21 +245,23 @@
         "afternoon": { "type": "object" },
         "night": { "type": "object" },
         "precipitation": { "type": "number", "description": "Total mm para o dia" },
+        "ownerId": { "type": "string" },
         "createdAt": { "type": "number" }
       },
-      "required": ["id", "projectId", "date"]
+      "required": ["id", "projectId", "date", "ownerId", "createdAt"]
     },
     "SecullumEmployee": {
       "title": "Funcionário Secullum",
-      "description": "Dados brutos importados da API Secullum.",
+      "description": "Dados importados da API Secullum e metadados de sincronismo por usuário.",
       "type": "object",
       "properties": {
         "id": { "type": "string" },
         "data": { "type": "object" },
         "lastImportedAt": { "type": "number" },
-        "linkedEmployeeId": { "type": "string" }
+        "linkedEmployeeId": { "type": "string" },
+        "ownerId": { "type": "string" }
       },
-      "required": ["id", "data", "lastImportedAt"]
+      "required": ["id", "data", "lastImportedAt", "ownerId"]
     },
     "WorkDiary": {
       "title": "Diário de Obras",
@@ -146,61 +275,109 @@
         "endTime": { "type": "string" },
         "workedMorningAndAfternoon": { "type": "boolean" },
         "rainAmount": { "type": "number" },
-        "occurrences": {
-          "type": "object",
-          "properties": {
-            "materials": { "type": "string" },
-            "labor": { "type": "string" },
-            "equipment": { "type": "string" },
-            "others": { "type": "string" }
-          }
-        },
+        "occurrences": { "type": "object" },
+        "occurrencesList": { "type": "array" },
         "generalNotes": { "type": "string" },
+        "ownerId": { "type": "string" },
         "createdAt": { "type": "number" }
       },
-      "required": ["id", "projectId", "date"]
+      "required": ["id", "projectId", "date", "startTime", "endTime", "workedMorningAndAfternoon", "rainAmount", "ownerId", "createdAt"]
+    },
+    "PhotographicReport": {
+      "title": "Relatório Fotográfico",
+      "description": "Registros fotográficos de serviços em execução com data, localização e executante.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "projectId": { "type": "string" },
+        "date": { "type": "string", "description": "YYYY-MM-DD" },
+        "capturedAt": { "type": "number" },
+        "photoBase64": { "type": "string" },
+        "location": { "type": "object" },
+        "componentPath": { "type": "string" },
+        "componentName": { "type": "string" },
+        "executorType": { "type": "string", "enum": ["Colaborador", "Prestador de Serviço"] },
+        "executorId": { "type": "string" },
+        "executorName": { "type": "string" },
+        "servicePath": { "type": "string" },
+        "serviceName": { "type": "string" },
+        "observation": { "type": "string" },
+        "createdBy": { "type": "string" },
+        "createdByUid": { "type": "string" },
+        "ownerId": { "type": "string" },
+        "createdAt": { "type": "number" }
+      },
+      "required": ["id", "projectId", "date", "capturedAt", "photoBase64", "componentPath", "executorId", "servicePath", "ownerId", "createdAt"]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": "User",
-      "description": "Usuários autenticados."
+      "description": "Perfil privado do usuário autenticado."
     },
     "/companies/{companyId}": {
       "schema": "Company",
-      "description": "Empresas cadastradas."
+      "description": "Empresas cadastradas pelo usuário."
     },
     "/projects/{projectId}": {
       "schema": "Project",
-      "description": "Dados das obras."
+      "description": "Obras do usuário."
     },
     "/employees/{employeeId}": {
       "schema": "Employee",
-      "description": "Funcionários cadastrados."
+      "description": "Colaboradores do usuário."
+    },
+    "/suppliers/{supplierId}": {
+      "schema": "Supplier",
+      "description": "Fornecedores e prestadores cadastrados pelo usuário."
+    },
+    "/contracts/{contractId}": {
+      "schema": "Contract",
+      "description": "Contratos gerenciados pelo usuário."
+    },
+    "/contractmeasurements/{measurementId}": {
+      "schema": "ContractMeasurement",
+      "description": "Medições de contrato registradas pelo usuário."
+    },
+    "/jobfunctions/{jobFunctionId}": {
+      "schema": "JobFunction",
+      "description": "Funções cadastradas pelo usuário."
+    },
+    "/labortracking/{trackingId}": {
+      "schema": "LaborTracking",
+      "description": "Apontamentos de mão de obra do usuário."
+    },
+    "/measurements/{measurementId}": {
+      "schema": "DailyMeasurement",
+      "description": "Medições diárias do usuário."
     },
     "/fvs/{fvsId}": {
       "schema": "FVS",
-      "description": "Modelos de fichas de qualidade."
+      "description": "Modelos de fichas de qualidade do usuário."
     },
     "/timelogs/{logId}": {
       "schema": "TimeLog",
-      "description": "Logs de ponto biométrico."
+      "description": "Logs de ponto biométrico do usuário."
     },
     "/executions/{executionId}": {
       "schema": "ServiceExecution",
-      "description": "Acompanhamento de serviços e qualidade."
+      "description": "Acompanhamento de serviços e qualidade do usuário."
     },
     "/weatherlogs/{logId}": {
       "schema": "WeatherLog",
-      "description": "Histórico climático por obra."
+      "description": "Histórico climático por obra do usuário."
     },
     "/secullum_employees/{id}": {
       "schema": "SecullumEmployee",
-      "description": "Dados de funcionários importados do Secullum."
+      "description": "Dados de funcionários importados do Secullum pelo usuário."
     },
     "/workdiaries/{id}": {
       "schema": "WorkDiary",
-      "description": "Relatórios de diários de obras."
+      "description": "Relatórios de diários de obras do usuário."
+    },
+    "/photographicreports/{reportId}": {
+      "schema": "PhotographicReport",
+      "description": "Relatórios fotográficos de qualidade vinculados às obras e diários."
     }
   }
 }

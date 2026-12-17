@@ -86,25 +86,28 @@ export const weatherService = {
     const yesterday = new Date();
     yesterday.setDate(yesterday.getDate() - 1);
     const dateStr = yesterday.toISOString().split('T')[0];
+    const logsToSave: WeatherLog[] = [];
 
     for (const project of projects) {
       if (!project.latitude || !project.longitude) continue;
 
-      // Check if already logged
       const alreadyLogged = existingLogs.some(l => l.projectId === project.id && l.date === dateStr);
       if (alreadyLogged) continue;
 
       const weatherData = await weatherService.fetchHistoricalWeather(project.latitude, project.longitude, dateStr);
       if (weatherData) {
-        const newLog: WeatherLog = {
+        logsToSave.push({
           id: `${project.id}_${dateStr}`,
           projectId: project.id,
           date: dateStr,
           ...weatherData,
           createdAt: Date.now()
-        };
-        await storageService.saveWeatherLog(newLog);
+        });
       }
+    }
+
+    if (logsToSave.length > 0) {
+      await storageService.saveWeatherLogs(logsToSave);
     }
   }
 };

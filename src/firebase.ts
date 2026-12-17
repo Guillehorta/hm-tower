@@ -13,12 +13,10 @@ export const googleProvider = new GoogleAuthProvider();
 // Validation UI Test
 async function testFirestoreConnection() {
   try {
-    // Attempting a server fetch to verify config
-    await getDocFromServer(doc(db, '_connection_test_', 'check'));
-    console.log("Firebase connection verified.");
+    await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error: any) {
-    if (error.message?.includes('offline')) {
-      console.error("Firebase connection error: Client is offline or config is invalid.");
+    if (error instanceof Error && (error.message.includes('the client is offline') || error.message.includes('offline'))) {
+      console.error("Please check your Firebase configuration.");
     }
   }
 }

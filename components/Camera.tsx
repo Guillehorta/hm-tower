@@ -4,14 +4,26 @@ import React, { useRef, useEffect, useState, useCallback } from 'react';
 interface CameraProps {
   onCapture: (base64: string) => void;
   isLoading?: boolean;
+  facingMode?: 'user' | 'environment';
+  overlayMode?: 'face' | 'photo';
 }
 
-export const Camera: React.FC<CameraProps> = ({ onCapture, isLoading }) => {
+export const Camera: React.FC<CameraProps> = ({
+  onCapture,
+  isLoading,
+  facingMode = 'user',
+  overlayMode = 'face'
+}) => {
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const [stream, setStream] = useState<MediaStream | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [activeFacingMode, setActiveFacingMode] = useState<'user' | 'environment'>(facingMode);
+
+  useEffect(() => {
+    setActiveFacingMode(facingMode);
+  }, [facingMode]);
 
   const startCamera = useCallback(async () => {
     setError(null);
@@ -30,13 +42,20 @@ export const Camera: React.FC<CameraProps> = ({ onCapture, isLoading }) => {
       }
       let mediaStream: MediaStream;
       try {
+        const videoConstraints: MediaTrackConstraints = overlayMode === 'photo'
+          ? {
+              facingMode: activeFacingMode,
+              width: { ideal: 1280 },
+              height: { ideal: 960 }
+            }
+          : {
+              facingMode: activeFacingMode,
+              width: { ideal: 480 },
+              height: { ideal: 640 },
+              aspectRatio: { ideal: 0.75 }
+            };
         mediaStream = await navigator.mediaDevices.getUserMedia({
-          video: { 
-            facingMode: 'user', 
-            width: { ideal: 480 }, 
-            height: { ideal: 640 },
-            aspectRatio: { ideal: 0.75 }
-          },
+          video: videoConstraints,
           audio: false
         });
       } catch (firstErr: any) {
@@ -90,7 +109,7 @@ export const Camera: React.FC<CameraProps> = ({ onCapture, isLoading }) => {
       setError(msg);
       console.warn("Camera access status:", msg, err);
     }
-  }, []);
+  }, [activeFacingMode, overlayMode]);
 
   useEffect(() => {
     startCamera();
@@ -121,26 +140,31 @@ export const Camera: React.FC<CameraProps> = ({ onCapture, isLoading }) => {
   const capture = () => {
     if (videoRef.current && canvasRef.current) {
       const video = videoRef.current;
+      if (!video.videoWidth || !video.videoHeight) return;
       const canvas = canvasRef.current;
       canvas.width = video.videoWidth;
       canvas.height = video.videoHeight;
       const ctx = canvas.getContext('2d');
       if (ctx) {
         ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.8);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
         onCapture(dataUrl);
       }
     }
   };
 
+  const containerAspect = overlayMode === 'photo' ? 'aspect-[4/3]' : 'aspect-[3/4]';
+  const mirrorVideo = activeFacingMode === 'user' ? 'scale-x-[-1]' : '';
+
   return (
-    <div className="relative w-full max-w-sm mx-auto aspect-[3/4] bg-black rounded-2xl overflow-hidden shadow-2xl border-4 border-white">
+    <div className={`relative w-full max-w-sm mx-auto ${containerAspect} bg-black rounded-2xl overflow-hidden shadow-2xl border-4 border-white`}>
       {error ? (
         <div className="flex flex-col items-center justify-center h-full p-6 text-center text-white bg-slate-800">
           <i className="fas fa-exclamation-triangle text-4xl mb-4 text-amber-500"></i>
           <p className="text-sm mb-4">{error}</p>
           <div className="flex flex-col gap-2 w-full max-w-[200px]">
             <button 
+              type="button"
               onClick={startCamera}
               className="px-4 py-2 bg-indigo-600 rounded-lg hover:bg-indigo-700 transition font-bold text-xs"
             >
@@ -160,7 +184,17 @@ export const Camera: React.FC<CameraProps> = ({ onCapture, isLoading }) => {
         </div>
       ) : (
         <>
-          <div className="absolute top-4 right-4 z-10">
+          <div className="absolute top-4 right-4 z-10 flex items-center gap-2">
+            {overlayMode === 'photo' && (
+              <button
+                type="button"
+                onClick={() => setActiveFacingMode(prev => prev === 'environment' ? 'user' : 'environment')}
+                className="w-10 h-10 bg-black/60 hover:bg-black/80 text-white rounded-full flex items-center justify-center transition cursor-pointer shadow-lg backdrop-blur"
+                title="Alternar Câmera"
+              >
+                <i className="fas fa-sync-alt text-sm"></i>
+              </button>
+            )}
             <label className="w-10 h-10 bg-black/60 hover:bg-black/80 text-white rounded-full flex items-center justify-center transition cursor-pointer shadow-lg backdrop-blur" title="Enviar Arquivo de Imagem">
               <i className="fas fa-upload text-sm"></i>
               <input 
@@ -176,21 +210,25 @@ export const Camera: React.FC<CameraProps> = ({ onCapture, isLoading }) => {
             ref={videoRef} 
             autoPlay 
             playsInline 
-            className="w-full h-full object-cover scale-x-[-1]" 
+            className={`w-full h-full object-cover ${mirrorVideo}`} 
           />
           <canvas ref={canvasRef} className="hidden" />
           
-          <div className="absolute inset-0 pointer-events-none border-[40px] border-black/20">
-             <div className="w-full h-full border-2 border-dashed border-white/50 rounded-full opacity-30"></div>
-          </div>
+          {overlayMode === 'face' && (
+            <div className="absolute inset-0 pointer-events-none border-[40px] border-black/20">
+              <div className="w-full h-full border-2 border-dashed border-white/50 rounded-full opacity-30"></div>
+            </div>
+          )}
 
           <div className="absolute bottom-6 left-1/2 -translate-x-1/2">
             <button
+              type="button"
               onClick={capture}
               disabled={isLoading}
               className={`w-16 h-16 rounded-full border-4 border-white flex items-center justify-center transition-all ${
                 isLoading ? 'bg-slate-400 cursor-not-allowed' : 'bg-indigo-600 hover:bg-indigo-700 active:scale-95'
               }`}
+              title="Tirar Foto"
             >
               {isLoading ? (
                 <div className="w-6 h-6 border-2 border-white border-t-transparent rounded-full animate-spin"></div>

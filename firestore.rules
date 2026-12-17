@@ -2,238 +2,696 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // ===============================================================
-    // Assumed Data Model
-    // ===============================================================
-    //
-    // Collection: users
-    // Fields: id, name, email, role, companies, projects
-    //
-    // Collection: projects
-    // Fields: id, code, name, status, constructionUnits, costStructure, fvsMapping
-    //
-    // Collection: employees
-    // Fields: id, name, role, cpf, status, project, photoBase64
-    //
-    // Collection: fvs
-    // Fields: id, code, name, revision, items
-    //
-    // Collection: timelogs
-    // Fields: id, employeeId, type, timestamp, location, capturedPhoto
-    //
-    // Collection: executions
-    // Fields: id, projectId, servicePath, componentPath, fvsResults
-    //
-    // ===============================================================
+    // Global safety net: default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
 
     // ===============================================================
-    // Helper Functions
+    // Core Helper Primitives
     // ===============================================================
 
-    function isAuthenticated() {
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
       return request.auth != null;
     }
 
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
     function isOwner(userId) {
-      return isAuthenticated() && request.auth.uid == userId;
+      return isSignedIn() && request.auth.uid == userId;
     }
 
-    function isAdmin() {
-      return isAuthenticated() &&
-        (
-          request.auth.token.email == "guillehorta81@gmail.com" ||
-          (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && 
-           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'Administrador')
-        );
+    function isVerifiedAdmin() {
+      return isSignedIn() && (
+        (request.auth.token.email == "guillehorta81@gmail.com" &&
+         request.auth.token.email_verified == true) ||
+        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'Administrador')
+      );
     }
 
-    function isGestor() {
-      return isAuthenticated() && 
-        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && 
-         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'Gestor');
+    function isOwnedByCurrentUser(data) {
+      return data.ownerId is string &&
+             data.ownerId.size() > 0 &&
+             data.ownerId.size() <= 128 &&
+             data.ownerId == request.auth.uid;
     }
 
-    function isManager() {
-      return isAuthenticated() && (isAdmin() || isGestor());
+    function isOptionalString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
     }
 
-    function isUser() {
-      return isAuthenticated() && 
-        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && 
-         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'Usuário');
+    function isOptionalNumber(data, key) {
+      return !(key in data) || data[key] is number;
     }
 
-    function isAnyRole() {
-       return isAuthenticated() && 
-        (exists(/databases/$(database)/documents/users/$(request.auth.uid)));
+    function isOptionalBool(data, key) {
+      return !(key in data) || data[key] is bool;
     }
 
-    function hasRequiredFields(fields) {
-      return request.resource.data.keys().hasAll(fields);
+    function isStringList(val, maxLen) {
+      return val is list && val.size() <= maxLen && (val.size() == 0 || val[0] is string);
     }
 
-    function isValidEmail(email) {
-      return email is string && email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
-    }
-
-    function isValidString(field, min, max) {
-      return request.resource.data[field] is string && 
-             request.resource.data[field].size() >= min && 
-             request.resource.data[field].size() <= max;
+    function isMapList(val, maxLen) {
+      return val is list && val.size() <= maxLen && (val.size() == 0 || val[0] is map);
     }
 
     // ===============================================================
-    // Domain Validators
+    // Domain Validators (Zero-Trust Validation Blueprints)
     // ===============================================================
 
     function isValidUser(data) {
-      return data.name is string && data.name.size() > 0 &&
-             data.email is string && data.email.size() > 0 &&
-             data.role in ['Administrador', 'Gestor', 'Usuário'];
+      return data.keys().hasAll(['id', 'name', 'cpf', 'email', 'role', 'createdAt']) &&
+             data.keys().hasOnly(['id', 'name', 'cpf', 'phone', 'email', 'companies', 'projects', 'role', 'createdAt']) &&
+             isValidId(data.id) &&
+             data.name is string && data.name.size() > 0 && data.name.size() <= 200 &&
+             data.cpf is string && data.cpf.size() > 0 && data.cpf.size() <= 30 &&
+             isOptionalString(data, 'phone', 40) &&
+             data.email is string && data.email.size() > 3 && data.email.size() <= 254 &&
+             (!('companies' in data) || isStringList(data.companies, 200)) &&
+             (!('projects' in data) || isStringList(data.projects, 200)) &&
+             data.role in ['Administrador', 'Gestor', 'Usuário'] &&
+             data.createdAt is number;
+    }
+
+    function isValidCompany(data) {
+      return data.keys().hasAll(['id', 'name', 'cnpj', 'ownerId', 'createdAt']) &&
+             data.keys().hasOnly(['id', 'name', 'cnpj', 'ownerId', 'createdAt']) &&
+             isValidId(data.id) &&
+             data.name is string && data.name.size() > 0 && data.name.size() <= 200 &&
+             data.cnpj is string && data.cnpj.size() > 0 && data.cnpj.size() <= 30 &&
+             isOwnedByCurrentUser(data) &&
+             data.createdAt is number;
     }
 
     function isValidProject(data) {
-      return data.name is string && data.name.size() > 0 &&
-             data.status in ['Ativa', 'Inativa'];
+      return data.keys().hasAll(['id', 'code', 'name', 'status', 'constructionUnits', 'ownerId', 'createdAt']) &&
+             data.keys().hasOnly([
+               'id', 'code', 'name', 'status', 'constructionUnits', 'costStructure',
+               'fvsMapping', 'teams', 'latitude', 'longitude', 'city', 'managerId',
+               'ownerId', 'createdAt'
+             ]) &&
+             isValidId(data.id) &&
+             data.code is string && data.code.size() > 0 && data.code.size() <= 64 &&
+             data.name is string && data.name.size() > 0 && data.name.size() <= 200 &&
+             data.status in ['Ativa', 'Inativa'] &&
+             isMapList(data.constructionUnits, 500) &&
+             (!('costStructure' in data) || isMapList(data.costStructure, 500)) &&
+             (!('fvsMapping' in data) || data.fvsMapping is map) &&
+             (!('teams' in data) || isStringList(data.teams, 200)) &&
+             isOptionalNumber(data, 'latitude') &&
+             isOptionalNumber(data, 'longitude') &&
+             isOptionalString(data, 'city', 120) &&
+             isOptionalString(data, 'managerId', 128) &&
+             isOwnedByCurrentUser(data) &&
+             data.createdAt is number;
     }
 
     function isValidEmployee(data) {
-      return data.name is string && data.name.size() > 0 &&
-             data.cpf is string &&
-             data.status in ['Ativo', 'Inativo'];
+      return data.keys().hasAll(['id', 'name', 'cpf', 'status', 'ownerId', 'createdAt']) &&
+             data.keys().hasOnly([
+               'id', 'name', 'role', 'jobFunction', 'department', 'company', 'projects',
+               'admissionDate', 'cpf', 'birthDate', 'regime', 'status', 'photoBase64',
+               'pixKey', 'pixType', 'dailyRate', 'ownerId', 'createdAt',
+               'phone', 'email', 'address', 'neighborhood', 'city', 'zipCode', 'state',
+               'cbo', 'salary', 'entryTime', 'exitTime', 'weeklyHours', 'education',
+               'unionContribution', 'clockIn', 'advancePayment', 'needsVT', 'vtTermFilled',
+               'experiencePeriod', 'benefits', 'documents', 'uniforms'
+             ]) &&
+             isValidId(data.id) &&
+             data.name is string && data.name.size() > 0 && data.name.size() <= 200 &&
+             data.cpf is string && data.cpf.size() <= 30 &&
+             data.status in ['Ativo', 'Inativo'] &&
+             isOptionalString(data, 'role', 120) &&
+             isOptionalString(data, 'jobFunction', 120) &&
+             isOptionalString(data, 'department', 120) &&
+             isOptionalString(data, 'company', 200) &&
+             (!('projects' in data) || isStringList(data.projects, 200)) &&
+             isOptionalString(data, 'admissionDate', 32) &&
+             isOptionalString(data, 'birthDate', 32) &&
+             (!('regime' in data) || data.regime in ['CLT', 'Diarista', 'Empreiteiro']) &&
+             isOptionalString(data, 'photoBase64', 1048576) &&
+             isOptionalString(data, 'pixKey', 200) &&
+             (!('pixType' in data) || data.pixType in ['CPF', 'CNPJ', 'Telefone', 'Email']) &&
+             isOptionalNumber(data, 'dailyRate') &&
+             isOptionalString(data, 'phone', 40) &&
+             isOptionalString(data, 'email', 254) &&
+             isOptionalString(data, 'address', 300) &&
+             isOptionalString(data, 'neighborhood', 120) &&
+             isOptionalString(data, 'city', 120) &&
+             isOptionalString(data, 'zipCode', 20) &&
+             isOptionalString(data, 'state', 30) &&
+             isOptionalString(data, 'cbo', 30) &&
+             isOptionalNumber(data, 'salary') &&
+             isOptionalString(data, 'entryTime', 16) &&
+             isOptionalString(data, 'exitTime', 16) &&
+             isOptionalNumber(data, 'weeklyHours') &&
+             isOptionalString(data, 'education', 120) &&
+             isOptionalBool(data, 'unionContribution') &&
+             isOptionalBool(data, 'clockIn') &&
+             isOptionalBool(data, 'advancePayment') &&
+             isOptionalBool(data, 'needsVT') &&
+             isOptionalBool(data, 'vtTermFilled') &&
+             (!('experiencePeriod' in data) || data.experiencePeriod in ['30+60', '45+45']) &&
+             (!('benefits' in data) || data.benefits is map) &&
+             (!('documents' in data) || data.documents is map) &&
+             (!('uniforms' in data) || data.uniforms is map) &&
+             isOwnedByCurrentUser(data) &&
+             data.createdAt is number;
+    }
+
+    function isValidSupplier(data) {
+      return data.keys().hasAll(['id', 'name', 'type', 'document', 'ownerId', 'createdAt']) &&
+             data.keys().hasOnly([
+               'id', 'name', 'type', 'document', 'email', 'phone', 'contractDate',
+               'openingDate', 'registrationStatus', 'bankInfo', 'projects', 'ownerId', 'createdAt'
+             ]) &&
+             isValidId(data.id) &&
+             data.name is string && data.name.size() > 0 && data.name.size() <= 200 &&
+             data.type in ['PF', 'PJ'] &&
+             data.document is string && data.document.size() <= 30 &&
+             isOptionalString(data, 'email', 254) &&
+             isOptionalString(data, 'phone', 40) &&
+             isOptionalString(data, 'contractDate', 32) &&
+             isOptionalString(data, 'openingDate', 32) &&
+             (!('registrationStatus' in data) || data.registrationStatus in ['ATIVA', 'INAPTA', 'SUSPENSA', 'BAIXADA', 'CANCELADA']) &&
+             (!('bankInfo' in data) || data.bankInfo is map) &&
+             (!('projects' in data) || isStringList(data.projects, 200)) &&
+             isOwnedByCurrentUser(data) &&
+             data.createdAt is number;
+    }
+
+    function isValidContract(data) {
+      return data.keys().hasAll(['id', 'number', 'companyId', 'projectId', 'supplierName', 'items', 'ownerId', 'createdAt']) &&
+             data.keys().hasOnly(['id', 'number', 'companyId', 'projectId', 'supplierName', 'description', 'items', 'ownerId', 'createdAt']) &&
+             isValidId(data.id) &&
+             data.number is string && data.number.size() > 0 && data.number.size() <= 64 &&
+             data.companyId is string && data.companyId.size() > 0 && data.companyId.size() <= 128 &&
+             data.projectId is string && data.projectId.size() > 0 && data.projectId.size() <= 128 &&
+             data.supplierName is string && data.supplierName.size() > 0 && data.supplierName.size() <= 200 &&
+             isOptionalString(data, 'description', 2000) &&
+             isMapList(data.items, 500) &&
+             isOwnedByCurrentUser(data) &&
+             data.createdAt is number;
+    }
+
+    function isValidContractMeasurement(data) {
+      return data.keys().hasAll(['id', 'contractId', 'measurementNumber', 'date', 'items', 'status', 'ownerId', 'createdAt']) &&
+             data.keys().hasOnly([
+               'id', 'contractId', 'measurementNumber', 'date', 'startDate', 'endDate',
+               'dueDate', 'items', 'extraItems', 'observations', 'status', 'finalizedBy',
+               'ownerId', 'createdAt'
+             ]) &&
+             isValidId(data.id) &&
+             data.contractId is string && data.contractId.size() > 0 && data.contractId.size() <= 128 &&
+             data.measurementNumber is number &&
+             data.date is string && data.date.size() <= 32 &&
+             isOptionalString(data, 'startDate', 32) &&
+             isOptionalString(data, 'endDate', 32) &&
+             isOptionalString(data, 'dueDate', 32) &&
+             isMapList(data.items, 500) &&
+             (!('extraItems' in data) || isMapList(data.extraItems, 200)) &&
+             isOptionalString(data, 'observations', 2000) &&
+             data.status in ['draft', 'completed'] &&
+             isOptionalString(data, 'finalizedBy', 200) &&
+             isOwnedByCurrentUser(data) &&
+             data.createdAt is number;
+    }
+
+    function isValidJobFunction(data) {
+      return data.keys().hasAll(['id', 'name', 'ownerId', 'createdAt']) &&
+             data.keys().hasOnly(['id', 'name', 'ownerId', 'createdAt']) &&
+             isValidId(data.id) &&
+             data.name is string && data.name.size() > 0 && data.name.size() <= 120 &&
+             isOwnedByCurrentUser(data) &&
+             data.createdAt is number;
+    }
+
+    function isValidLaborTracking(data) {
+      return data.keys().hasAll(['id', 'employeeId', 'executorType', 'projectId', 'date', 'selections', 'ownerId', 'createdAt']) &&
+             data.keys().hasOnly([
+               'id', 'employeeId', 'executorType', 'projectId', 'date', 'presence',
+               'team', 'selections', 'costStructureSelections', 'ownerId', 'createdAt'
+             ]) &&
+             isValidId(data.id) &&
+             data.employeeId is string && data.employeeId.size() > 0 && data.employeeId.size() <= 128 &&
+             data.executorType in ['Colaborador', 'Prestador de Serviço'] &&
+             data.projectId is string && data.projectId.size() > 0 && data.projectId.size() <= 128 &&
+             data.date is string && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+             (!('presence' in data) || data.presence in ['Presente', 'Ausente']) &&
+             isOptionalString(data, 'team', 120) &&
+             isStringList(data.selections, 500) &&
+             (!('costStructureSelections' in data) || isStringList(data.costStructureSelections, 500)) &&
+             isOwnedByCurrentUser(data) &&
+             data.createdAt is number;
+    }
+
+    function isValidDailyMeasurement(data) {
+      return data.keys().hasAll(['id', 'companyName', 'projectName', 'startDate', 'endDate', 'entries', 'status', 'ownerId', 'createdAt']) &&
+             data.keys().hasOnly([
+               'id', 'companyName', 'projectName', 'startDate', 'endDate', 'dueDate',
+               'entries', 'observations', 'status', 'ownerId', 'createdAt'
+             ]) &&
+             isValidId(data.id) &&
+             data.companyName is string && data.companyName.size() > 0 && data.companyName.size() <= 200 &&
+             data.projectName is string && data.projectName.size() > 0 && data.projectName.size() <= 200 &&
+             data.startDate is string && data.startDate.size() <= 32 &&
+             data.endDate is string && data.endDate.size() <= 32 &&
+             isOptionalString(data, 'dueDate', 32) &&
+             isMapList(data.entries, 500) &&
+             isOptionalString(data, 'observations', 2000) &&
+             data.status in ['draft', 'completed'] &&
+             isOwnedByCurrentUser(data) &&
+             data.createdAt is number;
+    }
+
+    function isValidFVS(data) {
+      return data.keys().hasAll(['id', 'code', 'name', 'isControlled', 'revision', 'items', 'ownerId', 'createdAt']) &&
+             data.keys().hasOnly(['id', 'code', 'name', 'isControlled', 'revision', 'instructionFile', 'items', 'ownerId', 'createdAt']) &&
+             isValidId(data.id) &&
+             data.code is string && data.code.size() > 0 && data.code.size() <= 64 &&
+             data.name is string && data.name.size() > 0 && data.name.size() <= 200 &&
+             data.isControlled is bool &&
+             data.revision is string && data.revision.size() <= 32 &&
+             (!('instructionFile' in data) || data.instructionFile is map) &&
+             isMapList(data.items, 300) &&
+             isOwnedByCurrentUser(data) &&
+             data.createdAt is number;
+    }
+
+    function isValidTimeLog(data) {
+      return data.keys().hasAll(['id', 'employeeId', 'employeeName', 'type', 'timestamp', 'location', 'verified', 'confidence', 'ownerId']) &&
+             data.keys().hasOnly(['id', 'employeeId', 'employeeName', 'type', 'timestamp', 'location', 'capturedPhoto', 'verified', 'confidence', 'ownerId']) &&
+             isValidId(data.id) &&
+             data.employeeId is string && data.employeeId.size() > 0 && data.employeeId.size() <= 128 &&
+             data.employeeName is string && data.employeeName.size() > 0 && data.employeeName.size() <= 200 &&
+             data.type in ['ENTRADA', 'SAÍDA'] &&
+             data.timestamp is number &&
+             data.location is map &&
+             isOptionalString(data, 'capturedPhoto', 1048576) &&
+             data.verified is bool &&
+             data.confidence is number &&
+             isOwnedByCurrentUser(data);
+    }
+
+    function isValidServiceExecution(data) {
+      return data.keys().hasAll(['id', 'projectId', 'servicePath', 'componentPath', 'ownerId']) &&
+             data.keys().hasOnly([
+               'id', 'projectId', 'servicePath', 'componentPath',
+               'startDatePlanned', 'endDatePlanned', 'startDateReal', 'endDateReal',
+               'status', 'fvsResults', 'fvsPhotos', 'ownerId', 'createdAt'
+             ]) &&
+             isValidId(data.id) &&
+             data.projectId is string && data.projectId.size() > 0 && data.projectId.size() <= 128 &&
+             data.servicePath is string && data.servicePath.size() > 0 && data.servicePath.size() <= 512 &&
+             data.componentPath is string && data.componentPath.size() > 0 && data.componentPath.size() <= 512 &&
+             isOptionalString(data, 'startDatePlanned', 32) &&
+             isOptionalString(data, 'endDatePlanned', 32) &&
+             isOptionalString(data, 'startDateReal', 32) &&
+             isOptionalString(data, 'endDateReal', 32) &&
+             (!('status' in data) || data.status in ['Nao Iniciado', 'Iniciado', 'Concluido']) &&
+             (!('fvsResults' in data) || data.fvsResults is map) &&
+             (!('fvsPhotos' in data) || data.fvsPhotos is map) &&
+             isOptionalNumber(data, 'createdAt') &&
+             isOwnedByCurrentUser(data);
     }
 
     function isValidWeatherLog(data) {
-      return data.projectId is string && 
-             data.date is string && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$');
+      return data.keys().hasAll(['id', 'projectId', 'date', 'morning', 'afternoon', 'night', 'precipitation', 'ownerId', 'createdAt']) &&
+             data.keys().hasOnly(['id', 'projectId', 'date', 'morning', 'afternoon', 'night', 'precipitation', 'ownerId', 'createdAt']) &&
+             isValidId(data.id) &&
+             data.projectId is string && data.projectId.size() > 0 && data.projectId.size() <= 128 &&
+             data.date is string && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+             data.morning is map &&
+             data.afternoon is map &&
+             data.night is map &&
+             data.precipitation is number &&
+             isOwnedByCurrentUser(data) &&
+             data.createdAt is number;
     }
 
     function isValidSecullumEmployee(data) {
-      return data.id is string && data.data is map && data.lastImportedAt is number;
+      return data.keys().hasAll(['id', 'data', 'lastImportedAt', 'ownerId']) &&
+             data.keys().hasOnly(['id', 'data', 'lastImportedAt', 'linkedEmployeeId', 'ownerId']) &&
+             isValidId(data.id) &&
+             data.data is map &&
+             data.lastImportedAt is number &&
+             isOptionalString(data, 'linkedEmployeeId', 128) &&
+             isOwnedByCurrentUser(data);
     }
 
     function isValidWorkDiary(data) {
-      return data.projectId is string && 
-             data.date is string && 
-             data.startTime is string && 
-             data.endTime is string && 
-             data.workedMorningAndAfternoon is bool && 
-             data.rainAmount is number;
+      return data.keys().hasAll(['id', 'projectId', 'date', 'startTime', 'endTime', 'workedMorningAndAfternoon', 'rainAmount', 'occurrences', 'generalNotes', 'ownerId', 'createdAt']) &&
+             data.keys().hasOnly([
+               'id', 'projectId', 'date', 'startTime', 'endTime',
+               'workedMorningAndAfternoon', 'workedMorning', 'workedAfternoon',
+               'climateMorning', 'climateAfternoon', 'rainAmount',
+               'occurrences', 'occurrencesList', 'signedBy', 'signedAt', 'generalNotes',
+               'ownerId', 'createdAt'
+             ]) &&
+             isValidId(data.id) &&
+             data.projectId is string && data.projectId.size() > 0 && data.projectId.size() <= 128 &&
+             data.date is string && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+             data.startTime is string && data.startTime.size() <= 16 &&
+             data.endTime is string && data.endTime.size() <= 16 &&
+             data.workedMorningAndAfternoon is bool &&
+             isOptionalBool(data, 'workedMorning') &&
+             isOptionalBool(data, 'workedAfternoon') &&
+             (!('climateMorning' in data) || data.climateMorning in ['SOL', 'CHUVA']) &&
+             (!('climateAfternoon' in data) || data.climateAfternoon in ['SOL', 'CHUVA']) &&
+             data.rainAmount is number &&
+             data.occurrences is map &&
+             (!('occurrencesList' in data) || isMapList(data.occurrencesList, 200)) &&
+             isOptionalString(data, 'signedBy', 200) &&
+             isOptionalNumber(data, 'signedAt') &&
+             data.generalNotes is string && data.generalNotes.size() <= 5000 &&
+             isOwnedByCurrentUser(data) &&
+             data.createdAt is number;
+    }
+
+    function isValidPhotographicReport(data) {
+      return data.keys().hasAll([
+               'id', 'projectId', 'date', 'capturedAt', 'photoBase64', 'location',
+               'componentPath', 'componentName', 'executorType', 'executorId', 'executorName',
+               'servicePath', 'serviceName', 'ownerId', 'createdAt'
+             ]) &&
+             data.keys().hasOnly([
+               'id', 'projectId', 'date', 'capturedAt', 'photoBase64', 'location',
+               'componentPath', 'componentName', 'executorType', 'executorId', 'executorName',
+               'servicePath', 'serviceName', 'observation', 'createdBy', 'createdByUid',
+               'ownerId', 'createdAt'
+             ]) &&
+             isValidId(data.id) &&
+             data.projectId is string && data.projectId.size() > 0 && data.projectId.size() <= 128 &&
+             data.date is string && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+             data.capturedAt is number &&
+             data.photoBase64 is string && data.photoBase64.size() > 0 && data.photoBase64.size() <= 1048576 &&
+             data.location is map &&
+             data.componentPath is string && data.componentPath.size() > 0 && data.componentPath.size() <= 512 &&
+             data.componentName is string && data.componentName.size() > 0 && data.componentName.size() <= 512 &&
+             data.executorType in ['Colaborador', 'Prestador de Serviço'] &&
+             data.executorId is string && data.executorId.size() > 0 && data.executorId.size() <= 128 &&
+             data.executorName is string && data.executorName.size() > 0 && data.executorName.size() <= 256 &&
+             data.servicePath is string && data.servicePath.size() > 0 && data.servicePath.size() <= 512 &&
+             data.serviceName is string && data.serviceName.size() > 0 && data.serviceName.size() <= 512 &&
+             isOptionalString(data, 'observation', 2000) &&
+             isOptionalString(data, 'createdBy', 256) &&
+             isOptionalString(data, 'createdByUid', 128) &&
+             isOwnedByCurrentUser(data) &&
+             data.createdAt is number;
     }
 
     // ===============================================================
-    // Rules
+    // Connection Probe (Startup Health Check Only)
     // ===============================================================
 
-    match /secullum_employees/{id} {
-      allow read: if isAnyRole();
-      allow write: if isAnyRole() && isValidSecullumEmployee(request.resource.data);
+    match /test/connection {
+      allow get: if isSignedIn();
+      allow list, write: if false;
     }
 
-    match /weatherlogs/{id} {
-      allow read: if isAuthenticated();
-      allow create, update: if isAnyRole() && isValidWeatherLog(request.resource.data);
-      allow delete: if isAdmin();
-    }
+    // ===============================================================
+    // User Profiles (PII Isolated to Profile Owner / Verified Admin)
+    // ===============================================================
 
     match /users/{userId} {
-      allow read: if isOwner(userId) || isManager();
-      
-      allow create: if (isOwner(userId) && isValidUser(request.resource.data)) ||
-                      (isAdmin() && isValidUser(request.resource.data)) ||
-                      (isGestor() && isValidUser(request.resource.data) && request.resource.data.role == 'Usuário');
-      
-      allow update: if (isAdmin() && isValidUser(request.resource.data)) || 
-                      (isOwner(userId) && 
-                       isValidUser(request.resource.data) && 
-                       request.resource.data.role == resource.data.role) ||
-                      (isGestor() && isValidUser(request.resource.data) && resource.data.role == 'Usuário' && request.resource.data.role == 'Usuário');
-                       
-      allow delete: if isAdmin();
+      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isVerifiedAdmin());
+      allow list: if isSignedIn() && (
+        existing().id == request.auth.uid ||
+        (request.auth.token.email_verified == true && existing().email == request.auth.token.email) ||
+        isVerifiedAdmin()
+      );
+      allow create: if isSignedIn() && isValidId(userId) && isValidUser(incoming()) && (
+        (isOwner(userId) &&
+         incoming().id == request.auth.uid &&
+         (incoming().role == 'Usuário' ||
+          (request.auth.token.email == "guillehorta81@gmail.com" &&
+           request.auth.token.email_verified == true))) ||
+        isVerifiedAdmin()
+      );
+      allow update: if isSignedIn() &&
+        isValidId(userId) &&
+        isValidUser(incoming()) &&
+        incoming().id == existing().id &&
+        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+        (
+          (isOwner(userId) &&
+           incoming().role == existing().role &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['name', 'cpf', 'phone', 'email', 'companies', 'projects'])) ||
+          (isVerifiedAdmin() &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['name', 'cpf', 'phone', 'email', 'companies', 'projects', 'role']))
+        );
+      allow delete: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isVerifiedAdmin());
     }
 
-    match /projects/{projectId} {
-      allow read: if isAuthenticated();
-      allow create: if isAdmin() && isValidProject(request.resource.data);
-      allow update: if isManager() && isValidProject(request.resource.data);
-      allow delete: if isAdmin();
+    // ===============================================================
+    // Owner-Scoped Domain Collections
+    // ===============================================================
+
+    match /companies/{docId} {
+      allow get: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isSignedIn() && isValidId(docId) && isValidCompany(incoming()) && incoming().ownerId == request.auth.uid;
+      allow update: if isSignedIn() && isValidId(docId) && isValidCompany(incoming()) &&
+        existing().ownerId == request.auth.uid &&
+        incoming().ownerId == existing().ownerId &&
+        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'cnpj']);
+      allow delete: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
     }
 
-    match /contracts/{contractId} {
-      allow read: if isAuthenticated();
-      allow create, update: if isAnyRole();
-      allow delete: if isManager();
+    match /projects/{docId} {
+      allow get: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isSignedIn() && isValidId(docId) && isValidProject(incoming()) && incoming().ownerId == request.auth.uid;
+      allow update: if isSignedIn() && isValidId(docId) && isValidProject(incoming()) &&
+        existing().ownerId == request.auth.uid &&
+        incoming().ownerId == existing().ownerId &&
+        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'code', 'name', 'status', 'constructionUnits', 'costStructure',
+          'fvsMapping', 'teams', 'latitude', 'longitude', 'city', 'managerId'
+        ]);
+      allow delete: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
     }
 
-    match /contractmeasurements/{id} {
-      allow read: if isAuthenticated();
-      allow create, update: if isAnyRole();
-      allow delete: if isManager();
+    match /employees/{docId} {
+      allow get: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isSignedIn() && isValidId(docId) && isValidEmployee(incoming()) && incoming().ownerId == request.auth.uid;
+      allow update: if isSignedIn() && isValidId(docId) && isValidEmployee(incoming()) &&
+        existing().ownerId == request.auth.uid &&
+        incoming().ownerId == existing().ownerId &&
+        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'role', 'jobFunction', 'department', 'company', 'projects',
+          'admissionDate', 'cpf', 'birthDate', 'regime', 'status', 'photoBase64',
+          'pixKey', 'pixType', 'dailyRate',
+          'phone', 'email', 'address', 'neighborhood', 'city', 'zipCode', 'state',
+          'cbo', 'salary', 'entryTime', 'exitTime', 'weeklyHours', 'education',
+          'unionContribution', 'clockIn', 'advancePayment', 'needsVT', 'vtTermFilled',
+          'experiencePeriod', 'benefits', 'documents', 'uniforms'
+        ]);
+      allow delete: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
     }
 
-    match /suppliers/{id} {
-      allow read: if isAuthenticated();
-      allow create, update: if isAnyRole();
-      allow delete: if isManager();
+    match /suppliers/{docId} {
+      allow get: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isSignedIn() && isValidId(docId) && isValidSupplier(incoming()) && incoming().ownerId == request.auth.uid;
+      allow update: if isSignedIn() && isValidId(docId) && isValidSupplier(incoming()) &&
+        existing().ownerId == request.auth.uid &&
+        incoming().ownerId == existing().ownerId &&
+        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'type', 'document', 'email', 'phone', 'contractDate',
+          'openingDate', 'registrationStatus', 'bankInfo', 'projects'
+        ]);
+      allow delete: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
     }
 
-    match /employees/{employeeId} {
-      allow read: if isAuthenticated();
-      allow create, update: if isAnyRole() && isValidEmployee(request.resource.data);
-      allow delete: if isManager();
+    match /contracts/{docId} {
+      allow get: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isSignedIn() && isValidId(docId) && isValidContract(incoming()) && incoming().ownerId == request.auth.uid;
+      allow update: if isSignedIn() && isValidId(docId) && isValidContract(incoming()) &&
+        existing().ownerId == request.auth.uid &&
+        incoming().ownerId == existing().ownerId &&
+        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'number', 'companyId', 'projectId', 'supplierName', 'description', 'items'
+        ]);
+      allow delete: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
     }
 
-    match /fvs/{fvsId} {
-      allow read: if isAuthenticated();
-      allow create, update: if isAnyRole();
-      allow delete: if isManager();
+    match /contractmeasurements/{docId} {
+      allow get: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isSignedIn() && isValidId(docId) && isValidContractMeasurement(incoming()) && incoming().ownerId == request.auth.uid;
+      allow update: if isSignedIn() && isValidId(docId) && isValidContractMeasurement(incoming()) &&
+        existing().ownerId == request.auth.uid &&
+        incoming().ownerId == existing().ownerId &&
+        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'contractId', 'measurementNumber', 'date', 'startDate', 'endDate',
+          'dueDate', 'items', 'extraItems', 'observations', 'status', 'finalizedBy'
+        ]);
+      allow delete: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
     }
 
-    match /timelogs/{logId} {
-      allow read: if isAnyRole();
-      allow create: if isAuthenticated(); 
-      allow update, delete: if isManager();
+    match /jobfunctions/{docId} {
+      allow get: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isSignedIn() && isValidId(docId) && isValidJobFunction(incoming()) && incoming().ownerId == request.auth.uid;
+      allow update: if isSignedIn() && isValidId(docId) && isValidJobFunction(incoming()) &&
+        existing().ownerId == request.auth.uid &&
+        incoming().ownerId == existing().ownerId &&
+        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name']);
+      allow delete: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
     }
 
-    match /executions/{executionId} {
-      allow read: if isAuthenticated();
-      allow create, update: if isAuthenticated();
-      allow delete: if isManager();
-    }
-    
-    match /companies/{companyId} {
-      allow read: if isAuthenticated();
-      allow create: if isAdmin();
-      allow update: if isManager();
-      allow delete: if isAdmin();
-    }
-
-    match /jobfunctions/{id} {
-      allow read: if isAuthenticated();
-      allow write: if isAnyRole();
+    match /labortracking/{docId} {
+      allow get: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isSignedIn() && isValidId(docId) && isValidLaborTracking(incoming()) && incoming().ownerId == request.auth.uid;
+      allow update: if isSignedIn() && isValidId(docId) && isValidLaborTracking(incoming()) &&
+        existing().ownerId == request.auth.uid &&
+        incoming().ownerId == existing().ownerId &&
+        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'employeeId', 'executorType', 'projectId', 'date', 'presence',
+          'team', 'selections', 'costStructureSelections'
+        ]);
+      allow delete: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
     }
 
-    match /labortracking/{id} {
-      allow read: if isAuthenticated();
-      allow create, update: if isAnyRole();
-      allow delete: if isManager();
+    match /measurements/{docId} {
+      allow get: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isSignedIn() && isValidId(docId) && isValidDailyMeasurement(incoming()) && incoming().ownerId == request.auth.uid;
+      allow update: if isSignedIn() && isValidId(docId) && isValidDailyMeasurement(incoming()) &&
+        existing().ownerId == request.auth.uid &&
+        incoming().ownerId == existing().ownerId &&
+        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'companyName', 'projectName', 'startDate', 'endDate', 'dueDate',
+          'entries', 'observations', 'status'
+        ]);
+      allow delete: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
     }
 
-    match /measurements/{id} {
-      allow read: if isAuthenticated();
-      allow create, update: if isAnyRole();
-      allow delete: if isManager();
+    match /fvs/{docId} {
+      allow get: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isSignedIn() && isValidId(docId) && isValidFVS(incoming()) && incoming().ownerId == request.auth.uid;
+      allow update: if isSignedIn() && isValidId(docId) && isValidFVS(incoming()) &&
+        existing().ownerId == request.auth.uid &&
+        incoming().ownerId == existing().ownerId &&
+        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'code', 'name', 'isControlled', 'revision', 'instructionFile', 'items'
+        ]);
+      allow delete: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
     }
 
-    match /workdiaries/{id} {
-      allow read: if isAuthenticated();
-      allow create, update: if isAnyRole() && isValidWorkDiary(request.resource.data);
-      allow delete: if isManager();
+    match /timelogs/{docId} {
+      allow get: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isSignedIn() && isValidId(docId) && isValidTimeLog(incoming()) && incoming().ownerId == request.auth.uid;
+      allow update: if isSignedIn() && isValidId(docId) && isValidTimeLog(incoming()) &&
+        existing().ownerId == request.auth.uid &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'employeeId', 'employeeName', 'type', 'timestamp', 'location',
+          'capturedPhoto', 'verified', 'confidence'
+        ]);
+      allow delete: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
     }
 
-    // Default deny
-    match /{document=**} {
-      allow read, write: if false;
+    match /executions/{docId} {
+      allow get: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isSignedIn() && isValidId(docId) && isValidServiceExecution(incoming()) && incoming().ownerId == request.auth.uid;
+      allow update: if isSignedIn() && isValidId(docId) && isValidServiceExecution(incoming()) &&
+        existing().ownerId == request.auth.uid &&
+        incoming().ownerId == existing().ownerId &&
+        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'projectId', 'servicePath', 'componentPath',
+          'startDatePlanned', 'endDatePlanned', 'startDateReal', 'endDateReal',
+          'status', 'fvsResults', 'fvsPhotos'
+        ]);
+      allow delete: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /weatherlogs/{docId} {
+      allow get: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isSignedIn() && isValidId(docId) && isValidWeatherLog(incoming()) && incoming().ownerId == request.auth.uid;
+      allow update: if isSignedIn() && isValidId(docId) && isValidWeatherLog(incoming()) &&
+        existing().ownerId == request.auth.uid &&
+        incoming().ownerId == existing().ownerId &&
+        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'projectId', 'date', 'morning', 'afternoon', 'night', 'precipitation'
+        ]);
+      allow delete: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /secullum_employees/{docId} {
+      allow get: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isSignedIn() && isValidId(docId) && isValidSecullumEmployee(incoming()) && incoming().ownerId == request.auth.uid;
+      allow update: if isSignedIn() && isValidId(docId) && isValidSecullumEmployee(incoming()) &&
+        existing().ownerId == request.auth.uid &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['data', 'lastImportedAt', 'linkedEmployeeId']);
+      allow delete: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /workdiaries/{docId} {
+      allow get: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isSignedIn() && isValidId(docId) && isValidWorkDiary(incoming()) && incoming().ownerId == request.auth.uid;
+      allow update: if isSignedIn() && isValidId(docId) && isValidWorkDiary(incoming()) &&
+        existing().ownerId == request.auth.uid &&
+        incoming().ownerId == existing().ownerId &&
+        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'projectId', 'date', 'startTime', 'endTime',
+          'workedMorningAndAfternoon', 'workedMorning', 'workedAfternoon',
+          'climateMorning', 'climateAfternoon', 'rainAmount',
+          'occurrences', 'occurrencesList', 'signedBy', 'signedAt', 'generalNotes'
+        ]);
+      allow delete: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /photographicreports/{docId} {
+      allow get: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isSignedIn() && isValidId(docId) && isValidPhotographicReport(incoming()) && incoming().ownerId == request.auth.uid;
+      allow update: if isSignedIn() && isValidId(docId) && isValidPhotographicReport(incoming()) &&
+        existing().ownerId == request.auth.uid &&
+        incoming().ownerId == existing().ownerId &&
+        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'projectId', 'date', 'capturedAt', 'photoBase64', 'location',
+          'componentPath', 'componentName', 'executorType', 'executorId', 'executorName',
+          'servicePath', 'serviceName', 'observation', 'createdBy', 'createdByUid'
+        ]);
+      allow delete: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
     }
   }
 }

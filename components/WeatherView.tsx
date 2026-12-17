@@ -5,9 +5,18 @@ import { weatherService } from '../services/weatherService';
 interface WeatherViewProps {
   projects: Project[];
   weatherLogs: WeatherLog[];
+  hasMore?: boolean;
+  isLoadingMore?: boolean;
+  onLoadMore?: () => void;
 }
 
-export const WeatherView: React.FC<WeatherViewProps> = ({ projects, weatherLogs }) => {
+export const WeatherView: React.FC<WeatherViewProps> = ({
+  projects,
+  weatherLogs,
+  hasMore = false,
+  isLoadingMore = false,
+  onLoadMore
+}) => {
   const [selectedProjectId, setSelectedProjectId] = useState<string>('all');
   const [filterStartDate, setFilterStartDate] = useState('2025-01-01');
   const [filterEndDate, setFilterEndDate] = useState(
@@ -130,6 +139,18 @@ export const WeatherView: React.FC<WeatherViewProps> = ({ projects, weatherLogs 
               </tbody>
             </table>
           </div>
+          {hasMore && onLoadMore && (
+            <div className="flex justify-center pt-4">
+              <button
+                type="button"
+                onClick={onLoadMore}
+                disabled={isLoadingMore}
+                className="px-5 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold text-xs rounded-xl border border-indigo-200 transition disabled:opacity-50"
+              >
+                {isLoadingMore ? 'Carregando...' : 'Carregar registros anteriores'}
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="space-y-6">

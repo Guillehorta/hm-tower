@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { Project, Employee, LaborTracking, ServiceExecution, WeatherLog, WorkDiary, JobFunction } from '../types';
+import { Project, Employee, LaborTracking, ServiceExecution, WeatherLog, WorkDiary, JobFunction, PhotographicReport } from '../types';
 import { storageService } from '../services/storageService';
 import { weatherService } from '../services/weatherService';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
@@ -13,6 +13,7 @@ interface WorkDiaryReportProps {
   serviceExecutions: ServiceExecution[];
   weatherLogs: WeatherLog[];
   workDiaries: WorkDiary[];
+  photographicReports?: PhotographicReport[];
   onFeedback: (type: 'success' | 'error', msg: string) => void;
   currentUser: any;
   jobFunctions?: JobFunction[];
@@ -25,10 +26,12 @@ export const WorkDiaryReport: React.FC<WorkDiaryReportProps> = ({
   serviceExecutions,
   weatherLogs,
   workDiaries,
+  photographicReports = [],
   onFeedback,
   currentUser,
   jobFunctions = []
 }) => {
+  const [viewingDiaryPhoto, setViewingDiaryPhoto] = useState<PhotographicReport | null>(null);
   // Filters state
   const [selectedProjectId, setSelectedProjectId] = useState<string>('');
   const [selectedDate, setSelectedDate] = useState<string>(
@@ -357,6 +360,14 @@ export const WorkDiaryReport: React.FC<WorkDiaryReportProps> = ({
 
     return { emAndamento, concluidos };
   }, [selectedProject, selectedDate, serviceExecutions]);
+
+  // 5. DAILY PHOTOGRAPHIC REPORTS
+  const dailyPhotos = useMemo(() => {
+    if (!selectedProjectId || !selectedDate) return [];
+    return photographicReports
+      .filter(p => p.projectId === selectedProjectId && p.date === selectedDate)
+      .sort((a, b) => (a.capturedAt || a.createdAt) - (b.capturedAt || b.createdAt));
+  }, [photographicReports, selectedProjectId, selectedDate]);
 
   // Weather fetch manual click handler
   const handleFetchOpenMeteo = async (projId: string, dt: string) => {
@@ -1325,6 +1336,66 @@ export const WorkDiaryReport: React.FC<WorkDiaryReportProps> = ({
               </div>
             </div>
 
+            {/* ITEM 6: REGISTRO FOTOGRÁFICO INTEGRADO */}
+            {(dailyPhotos.length > 0) && (
+              <div className="space-y-2">
+                <h3 className="text-[10px] font-black text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
+                  <i className="fas fa-camera text-slate-500"></i> REGISTRO FOTOGRÁFICO ({dailyPhotos.length})
+                </h3>
+                <div className="grid grid-cols-1 md:grid-cols-2 print:grid-cols-2 gap-3">
+                  {dailyPhotos.map((photo, idx) => (
+                    <div
+                      key={photo.id}
+                      className="border border-slate-300 rounded-lg overflow-hidden bg-white flex flex-col print-section"
+                    >
+                      <div
+                        onClick={() => setViewingDiaryPhoto(photo)}
+                        className="relative h-44 bg-slate-100 border-b border-slate-200 cursor-pointer overflow-hidden flex items-center justify-center"
+                      >
+                        <img
+                          src={photo.photoBase64}
+                          alt={photo.serviceName}
+                          className="w-full h-full object-cover"
+                        />
+                        <span className="absolute top-1.5 left-1.5 bg-black/70 text-white text-[8px] font-bold px-1.5 py-0.5 rounded">
+                          Foto #{idx + 1} • {new Date(photo.capturedAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}
+                        </span>
+                      </div>
+                      <div className="p-2.5 text-[9px] space-y-1 bg-white">
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="font-black text-slate-800 uppercase">{photo.serviceName}</span>
+                        </div>
+                        <div className="text-slate-600">
+                          <span className="font-bold text-slate-500">Unidade: </span>
+                          {photo.componentName}
+                        </div>
+                        <div className="text-slate-600">
+                          <span className="font-bold text-slate-500">
+                            {photo.executorType === 'Prestador de Serviço' ? 'Fornecedor: ' : 'Colaborador: '}
+                          </span>
+                          {photo.executorName}
+                        </div>
+                        {photo.location && (photo.location.latitude !== 0 || photo.location.longitude !== 0) && (
+                          <div className="text-slate-500 text-[8px]">
+                            <span className="font-bold">Localização: </span>
+                            {photo.location.address
+                              ? `${photo.location.address} (${photo.location.latitude.toFixed(5)}, ${photo.location.longitude.toFixed(5)})`
+                              : `${photo.location.latitude.toFixed(5)}, ${photo.location.longitude.toFixed(5)}`}
+                          </div>
+                        )}
+                        {photo.observation && (
+                          <div className="text-slate-700 pt-1 border-t border-slate-100">
+                            <span className="font-bold text-slate-500">Obs.: </span>
+                            {photo.observation}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {/* HIGH-FIDELITY FOOTER WITH PBQP-H AND APCER BADGES & SIGNATURE */}
             <div className="pt-8 border-t border-slate-300 mt-12 flex flex-col items-center gap-6 print-section">
               {/* Representative line */}
@@ -1404,6 +1475,53 @@ export const WorkDiaryReport: React.FC<WorkDiaryReportProps> = ({
           <p className="text-slate-400 text-xs mt-1">
             Selecione uma obra e data no filtro acima para visualizar e editar o Diário de Obras.
           </p>
+        </div>
+      )}
+
+      {/* Photo Preview Modal in Work Diary */}
+      {viewingDiaryPhoto && (
+        <div
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 print:hidden"
+          onClick={() => setViewingDiaryPhoto(null)}
+        >
+          <div
+            className="bg-white rounded-3xl max-w-2xl w-full overflow-hidden shadow-2xl border border-slate-200"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-4 border-b border-slate-100 flex items-center justify-between">
+              <div>
+                <h4 className="font-bold text-slate-800 text-sm">{viewingDiaryPhoto.serviceName}</h4>
+                <p className="text-xs text-slate-500">{viewingDiaryPhoto.componentName}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setViewingDiaryPhoto(null)}
+                className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-500 flex items-center justify-center"
+              >
+                <i className="fas fa-times"></i>
+              </button>
+            </div>
+            <div className="bg-slate-900 flex items-center justify-center max-h-[65vh]">
+              <img
+                src={viewingDiaryPhoto.photoBase64}
+                alt={viewingDiaryPhoto.serviceName}
+                className="max-h-[65vh] w-auto object-contain"
+              />
+            </div>
+            <div className="p-4 bg-slate-50 text-xs text-slate-600 space-y-1">
+              <div>
+                <span className="font-bold">Executante:</span> {viewingDiaryPhoto.executorName} ({viewingDiaryPhoto.executorType})
+              </div>
+              <div>
+                <span className="font-bold">Data/Hora:</span> {new Date(viewingDiaryPhoto.capturedAt).toLocaleString('pt-BR')}
+              </div>
+              {viewingDiaryPhoto.observation && (
+                <div>
+                  <span className="font-bold">Observação:</span> {viewingDiaryPhoto.observation}
+                </div>
+              )}
+            </div>
+          </div>
         </div>
       )}
     </div>

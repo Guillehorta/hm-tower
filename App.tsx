@@ -1,5 +1,5 @@
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { Camera } from './components/Camera';
 import { ProjectHierarchyEditor } from './components/ProjectHierarchyEditor';
 import { CostStructureEditor } from './components/CostStructureEditor';
@@ -9,7 +9,7 @@ import { ContractMeasurementsView } from './components/ContractMeasurements';
 import { SuppliersView } from './components/Suppliers';
 import { EmployeeAdminView } from './components/EmployeeAdmin';
 import { ConfirmModal } from './components/ConfirmModal';
-import { storageService } from './services/storageService';
+import { storageService, PaginationMeta } from './services/storageService';
 import { geminiService } from './services/geminiService';
 import { generateId } from './src/lib/utils';
 import { PlanningView } from './components/Planning';
@@ -18,8 +18,9 @@ import { TimeTrackingModule } from './components/TimeTrackingModule';
 import { WeatherView } from './components/WeatherView';
 import { MainDashboard } from './components/MainDashboard';
 import { WorkDiaryReport } from './components/WorkDiaryReport';
+import { PhotographicReportView } from './components/PhotographicReport';
 import { weatherService } from './services/weatherService';
-import { secullumService } from './services/secullumService';
+import { secullumService, SecullumPageMeta } from './services/secullumService';
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import { auth, db, firebaseConfig } from './src/firebase';
 import axios from 'axios';
@@ -33,9 +34,9 @@ import {
   getAuth,
   sendPasswordResetEmail
 } from 'firebase/auth';
-import { Employee, TimeLog, LogType, Location, Company, Project, JobFunction, User, UserRole, ConstructionUnit, LaborTracking, DailyMeasurement, CostCenter, Contract, ContractMeasurement, Supplier, ServiceExecution, FVS, WeatherLog, SecullumEmployee, WorkDiary } from './types';
+import { Employee, TimeLog, LogType, Location, Company, Project, JobFunction, User, UserRole, ConstructionUnit, LaborTracking, DailyMeasurement, CostCenter, Contract, ContractMeasurement, Supplier, ServiceExecution, FVS, WeatherLog, SecullumEmployee, WorkDiary, PhotographicReport } from './types';
 
-type ViewType = 'dashboard' | 'register' | 'admin' | 'companies' | 'projects' | 'functions' | 'daily_report' | 'period_report' | 'users' | 'login' | 'measurements' | 'suppliers' | 'employees' | 'planning' | 'quality' | 'labor_tracking' | 'weather' | 'work_diary';
+type ViewType = 'dashboard' | 'register' | 'admin' | 'companies' | 'projects' | 'functions' | 'daily_report' | 'period_report' | 'users' | 'login' | 'measurements' | 'suppliers' | 'employees' | 'planning' | 'quality' | 'labor_tracking' | 'weather' | 'work_diary' | 'photographic_report';
 
 const App: React.FC = () => {
   const [view, setView] = useState<ViewType>('register');
@@ -66,7 +67,26 @@ const App: React.FC = () => {
   const [fvsList, setFvsList] = useState<FVS[]>([]);
   const [weatherLogs, setWeatherLogs] = useState<WeatherLog[]>([]);
   const [workDiaries, setWorkDiaries] = useState<WorkDiary[]>([]);
+  const [photographicReports, setPhotographicReports] = useState<PhotographicReport[]>([]);
   const [secullumEmployees, setSecullumEmployees] = useState<SecullumEmployee[]>([]);
+  const [extraLogs, setExtraLogs] = useState<TimeLog[]>([]);
+  const [extraTrackings, setExtraTrackings] = useState<LaborTracking[]>([]);
+  const [extraPhotoReports, setExtraPhotoReports] = useState<PhotographicReport[]>([]);
+  const [extraWorkDiaries, setExtraWorkDiaries] = useState<WorkDiary[]>([]);
+  const [extraWeatherLogs, setExtraWeatherLogs] = useState<WeatherLog[]>([]);
+  const [extraContractMeasurements, setExtraContractMeasurements] = useState<ContractMeasurement[]>([]);
+  const [extraEmployees, setExtraEmployees] = useState<Employee[]>([]);
+  const [extraSecullum, setExtraSecullum] = useState<SecullumEmployee[]>([]);
+  const [logsMeta, setLogsMeta] = useState<PaginationMeta>({ hasMore: false, lastDoc: null });
+  const [trackingsMeta, setTrackingsMeta] = useState<PaginationMeta>({ hasMore: false, lastDoc: null });
+  const [photoReportsMeta, setPhotoReportsMeta] = useState<PaginationMeta>({ hasMore: false, lastDoc: null });
+  const [workDiariesMeta, setWorkDiariesMeta] = useState<PaginationMeta>({ hasMore: false, lastDoc: null });
+  const [weatherLogsMeta, setWeatherLogsMeta] = useState<PaginationMeta>({ hasMore: false, lastDoc: null });
+  const [contractMeasurementsMeta, setContractMeasurementsMeta] = useState<PaginationMeta>({ hasMore: false, lastDoc: null });
+  const [employeesMeta, setEmployeesMeta] = useState<PaginationMeta>({ hasMore: false, lastDoc: null });
+  const [secullumMeta, setSecullumMeta] = useState<SecullumPageMeta>({ hasMore: false, lastDoc: null });
+  const [loadingMoreKey, setLoadingMoreKey] = useState<string | null>(null);
+  const dedupSignatureRef = useRef<string>('');
   const [isProcessing, setIsProcessing] = useState(false);
   const [isAuthReady, setIsAuthReady] = useState(false);
   const [diagnosticEmail, setDiagnosticEmail] = useState('');
@@ -199,172 +219,350 @@ const App: React.FC = () => {
     };
   }, []);
 
+  // Merge live subscription pages with cursor-loaded older pages without duplicating IDs
+  const mergeById = useCallback(<T extends { id: string }>(liveItems: T[], olderItems: T[]): T[] => {
+    if (olderItems.length === 0) return liveItems;
+    const seen = new Set(liveItems.map(item => item.id));
+    const merged = [...liveItems];
+    olderItems.forEach(item => {
+      if (!seen.has(item.id)) {
+        seen.add(item.id);
+        merged.push(item);
+      }
+    });
+    return merged;
+  }, []);
+
+  const allEmployees = useMemo(() => mergeById(employees, extraEmployees), [employees, extraEmployees, mergeById]);
+  const allLogs = useMemo(() => mergeById(logs, extraLogs), [logs, extraLogs, mergeById]);
+  const allTrackings = useMemo(() => mergeById(trackings, extraTrackings), [trackings, extraTrackings, mergeById]);
+  const allContractMeasurements = useMemo(
+    () => mergeById(contractMeasurements, extraContractMeasurements),
+    [contractMeasurements, extraContractMeasurements, mergeById]
+  );
+  const allWeatherLogs = useMemo(() => {
+    const combined = mergeById(weatherLogs, extraWeatherLogs);
+    const uniqueLogsMap: { [key: string]: WeatherLog } = {};
+    const sorted = [...combined].sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+    sorted.forEach(log => {
+      uniqueLogsMap[`${log.projectId}_${log.date}`] = log;
+    });
+    return Object.values(uniqueLogsMap);
+  }, [weatherLogs, extraWeatherLogs, mergeById]);
+  const allWorkDiaries = useMemo(() => mergeById(workDiaries, extraWorkDiaries), [workDiaries, extraWorkDiaries, mergeById]);
+  const allPhotographicReports = useMemo(
+    () => mergeById(photographicReports, extraPhotoReports),
+    [photographicReports, extraPhotoReports, mergeById]
+  );
+  const allSecullumEmployees = useMemo(
+    () => mergeById(secullumEmployees, extraSecullum),
+    [secullumEmployees, extraSecullum, mergeById]
+  );
+
+  // Determine which collections are actually required by the active screen
+  const needsEmployees = Boolean(
+    currentUser &&
+      [
+        'dashboard',
+        'register',
+        'employees',
+        'labor_tracking',
+        'measurements',
+        'planning',
+        'work_diary',
+        'photographic_report',
+        'daily_report',
+        'period_report',
+        'admin'
+      ].includes(view)
+  );
+  const needsJobFunctions = Boolean(currentUser && ['functions', 'employees', 'work_diary'].includes(view));
+  const needsFvs = Boolean(currentUser && ['dashboard', 'projects', 'planning', 'quality'].includes(view));
+  const needsSuppliers = Boolean(
+    currentUser && ['suppliers', 'labor_tracking', 'measurements', 'planning', 'photographic_report'].includes(view)
+  );
+  const needsContracts = Boolean(currentUser && view === 'measurements');
+  const needsExecutions = Boolean(
+    currentUser && ['dashboard', 'labor_tracking', 'planning', 'work_diary', 'photographic_report'].includes(view)
+  );
+  const needsTrackings = Boolean(
+    currentUser && ['labor_tracking', 'measurements', 'planning', 'work_diary'].includes(view)
+  );
+  const needsLogs = Boolean(
+    currentUser && ['dashboard', 'register', 'daily_report', 'period_report', 'labor_tracking'].includes(view)
+  );
+  const needsWeather = Boolean(currentUser && ['dashboard', 'weather', 'work_diary'].includes(view));
+  const needsWorkDiaries = Boolean(currentUser && view === 'work_diary');
+  const needsPhotoReports = Boolean(currentUser && ['photographic_report', 'work_diary'].includes(view));
+  const needsSecullum = Boolean(currentUser && view === 'employees');
+  const needsUsers = Boolean(currentUser && ['users', 'projects', 'measurements'].includes(view));
+
+  // Core workspace collections (always needed for navigation/filtering once signed in)
   useEffect(() => {
     if (!currentUser) return;
-
-    // Subscriptions based on roles
-    // Administrador and Gestor can see all users (but Gestor has restrictions on creation)
-    const isManagerOrAdmin = currentUser.role === UserRole.ADMIN || currentUser.role === UserRole.MANAGER;
-    // Usuário role is more restricted in some modules but has CRUD in others
-
-    const unsubFvs = storageService.subscribeFVS(setFvsList);
-    const unsubProjects = storageService.subscribeProjects(setProjects);
-    const unsubEmployees = storageService.subscribeEmployees(setEmployees);
-    const unsubCompanies = storageService.subscribeCompanies(setCompanies);
-    const unsubJobFunctions = storageService.subscribeJobFunctions(setJobFunctions);
-    const unsubWeather = storageService.subscribeWeatherLogs((logs) => {
-      const uniqueLogsMap: { [key: string]: WeatherLog } = {};
-      const sorted = [...logs].sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
-      sorted.forEach(log => {
-        const key = `${log.projectId}_${log.date}`;
-        uniqueLogsMap[key] = log;
-      });
-      setWeatherLogs(Object.values(uniqueLogsMap));
-    });
-    const unsubTrackings = storageService.subscribeLaborTrackings(setTrackings);
-    const unsubSuppliers = storageService.subscribeSuppliers(setSuppliers);
-    const unsubContracts = storageService.subscribeContracts(setContracts);
-    const unsubContractM = storageService.subscribeContractMeasurements(setContractMeasurements);
-    const unsubExecutions = storageService.subscribeExecutions(setServiceExecutions);
-    const unsubLogs = storageService.subscribeLogs(setLogs);
-    const unsubSecullum = secullumService.subscribeSecullumEmployees(setSecullumEmployees);
-    const unsubWorkDiaries = storageService.subscribeWorkDiaries(setWorkDiaries);
-
-    // All authenticated users subscribe to user list to resolve managers
-    const unsubUsers = storageService.subscribeUsers(setUsers);
-
+    const unsubCompanies = storageService.subscribeCompanies(setCompanies, 100);
+    const unsubProjects = storageService.subscribeProjects(setProjects, 100);
     return () => {
-      unsubFvs();
-      unsubProjects();
-      unsubEmployees();
       unsubCompanies();
-      unsubJobFunctions();
-      unsubWeather();
-      unsubTrackings();
-      unsubSuppliers();
-      unsubContracts();
-      unsubContractM();
-      unsubExecutions();
-      unsubLogs();
-      unsubSecullum();
-      unsubWorkDiaries();
-      unsubUsers();
+      unsubProjects();
     };
   }, [currentUser]);
 
-  // Automated consolidation & deduplication of existing local employees with the same CPF
   useEffect(() => {
-    if (!employees || employees.length === 0) return;
+    if (!currentUser || !needsEmployees) return;
+    setExtraEmployees([]);
+    return storageService.subscribeEmployees(setEmployees, 200, setEmployeesMeta);
+  }, [currentUser, needsEmployees]);
 
-    // Find duplicates by CPF
+  useEffect(() => {
+    if (!currentUser || !needsJobFunctions) return;
+    return storageService.subscribeJobFunctions(setJobFunctions, 200);
+  }, [currentUser, needsJobFunctions]);
+
+  useEffect(() => {
+    if (!currentUser || !needsFvs) return;
+    return storageService.subscribeFVS(setFvsList, 100);
+  }, [currentUser, needsFvs]);
+
+  useEffect(() => {
+    if (!currentUser || !needsSuppliers) return;
+    return storageService.subscribeSuppliers(setSuppliers, 200);
+  }, [currentUser, needsSuppliers]);
+
+  useEffect(() => {
+    if (!currentUser || !needsContracts) return;
+    setExtraContractMeasurements([]);
+    const unsubContracts = storageService.subscribeContracts(setContracts, 100);
+    const unsubMeasurements = storageService.subscribeContractMeasurements(
+      setContractMeasurements,
+      50,
+      setContractMeasurementsMeta
+    );
+    return () => {
+      unsubContracts();
+      unsubMeasurements();
+    };
+  }, [currentUser, needsContracts]);
+
+  useEffect(() => {
+    if (!currentUser || !needsExecutions) return;
+    return storageService.subscribeExecutions(setServiceExecutions, 300);
+  }, [currentUser, needsExecutions]);
+
+  useEffect(() => {
+    if (!currentUser || !needsTrackings) return;
+    setExtraTrackings([]);
+    return storageService.subscribeLaborTrackings(setTrackings, 100, setTrackingsMeta);
+  }, [currentUser, needsTrackings]);
+
+  useEffect(() => {
+    if (!currentUser || !needsLogs) return;
+    setExtraLogs([]);
+    return storageService.subscribeLogs(setLogs, 100, setLogsMeta);
+  }, [currentUser, needsLogs]);
+
+  useEffect(() => {
+    if (!currentUser || !needsWeather) return;
+    setExtraWeatherLogs([]);
+    return storageService.subscribeWeatherLogs(setWeatherLogs, 90, setWeatherLogsMeta);
+  }, [currentUser, needsWeather]);
+
+  useEffect(() => {
+    if (!currentUser || !needsWorkDiaries) return;
+    setExtraWorkDiaries([]);
+    return storageService.subscribeWorkDiaries(setWorkDiaries, 60, setWorkDiariesMeta);
+  }, [currentUser, needsWorkDiaries]);
+
+  useEffect(() => {
+    if (!currentUser || !needsPhotoReports) return;
+    setExtraPhotoReports([]);
+    return storageService.subscribePhotographicReports(setPhotographicReports, 30, setPhotoReportsMeta);
+  }, [currentUser, needsPhotoReports]);
+
+  useEffect(() => {
+    if (!currentUser || !needsSecullum) return;
+    setExtraSecullum([]);
+    return secullumService.subscribeSecullumEmployees(setSecullumEmployees, 100, setSecullumMeta);
+  }, [currentUser, needsSecullum]);
+
+  useEffect(() => {
+    if (!currentUser || !needsUsers) return;
+    const isAdmin = currentUser.role === UserRole.ADMIN;
+    return storageService.subscribeUsers(setUsers, isAdmin);
+  }, [currentUser, needsUsers]);
+
+  // Pagination loaders using startAfter cursors
+  const handleLoadMoreLogs = async () => {
+    if (!logsMeta.hasMore || !logsMeta.lastDoc || loadingMoreKey) return;
+    setLoadingMoreKey('logs');
+    try {
+      const res = await storageService.loadMoreLogs(logsMeta.lastDoc, 100);
+      setExtraLogs(prev => mergeById(prev, res.items));
+      setLogsMeta({ hasMore: res.hasMore, lastDoc: res.lastDoc });
+    } finally {
+      setLoadingMoreKey(null);
+    }
+  };
+
+  const handleLoadMoreTrackings = async () => {
+    if (!trackingsMeta.hasMore || !trackingsMeta.lastDoc || loadingMoreKey) return;
+    setLoadingMoreKey('trackings');
+    try {
+      const res = await storageService.loadMoreLaborTrackings(trackingsMeta.lastDoc, 100);
+      setExtraTrackings(prev => mergeById(prev, res.items));
+      setTrackingsMeta({ hasMore: res.hasMore, lastDoc: res.lastDoc });
+    } finally {
+      setLoadingMoreKey(null);
+    }
+  };
+
+  const handleLoadMorePhotoReports = async () => {
+    if (!photoReportsMeta.hasMore || !photoReportsMeta.lastDoc || loadingMoreKey) return;
+    setLoadingMoreKey('photoreports');
+    try {
+      const res = await storageService.loadMorePhotographicReports(photoReportsMeta.lastDoc, 20);
+      setExtraPhotoReports(prev => mergeById(prev, res.items));
+      setPhotoReportsMeta({ hasMore: res.hasMore, lastDoc: res.lastDoc });
+    } finally {
+      setLoadingMoreKey(null);
+    }
+  };
+
+  const handleLoadMoreWorkDiaries = async () => {
+    if (!workDiariesMeta.hasMore || !workDiariesMeta.lastDoc || loadingMoreKey) return;
+    setLoadingMoreKey('workdiaries');
+    try {
+      const res = await storageService.loadMoreWorkDiaries(workDiariesMeta.lastDoc, 30);
+      setExtraWorkDiaries(prev => mergeById(prev, res.items));
+      setWorkDiariesMeta({ hasMore: res.hasMore, lastDoc: res.lastDoc });
+    } finally {
+      setLoadingMoreKey(null);
+    }
+  };
+
+  const handleLoadMoreWeatherLogs = async () => {
+    if (!weatherLogsMeta.hasMore || !weatherLogsMeta.lastDoc || loadingMoreKey) return;
+    setLoadingMoreKey('weatherlogs');
+    try {
+      const res = await storageService.loadMoreWeatherLogs(weatherLogsMeta.lastDoc, 60);
+      setExtraWeatherLogs(prev => mergeById(prev, res.items));
+      setWeatherLogsMeta({ hasMore: res.hasMore, lastDoc: res.lastDoc });
+    } finally {
+      setLoadingMoreKey(null);
+    }
+  };
+
+  const handleLoadMoreContractMeasurements = async () => {
+    if (!contractMeasurementsMeta.hasMore || !contractMeasurementsMeta.lastDoc || loadingMoreKey) return;
+    setLoadingMoreKey('contractmeasurements');
+    try {
+      const res = await storageService.loadMoreContractMeasurements(contractMeasurementsMeta.lastDoc, 50);
+      setExtraContractMeasurements(prev => mergeById(prev, res.items));
+      setContractMeasurementsMeta({ hasMore: res.hasMore, lastDoc: res.lastDoc });
+    } finally {
+      setLoadingMoreKey(null);
+    }
+  };
+
+  const handleLoadMoreEmployees = async () => {
+    if (!employeesMeta.hasMore || !employeesMeta.lastDoc || loadingMoreKey) return;
+    setLoadingMoreKey('employees');
+    try {
+      const res = await storageService.loadMoreEmployees(employeesMeta.lastDoc, 100);
+      setExtraEmployees(prev => mergeById(prev, res.items));
+      setEmployeesMeta({ hasMore: res.hasMore, lastDoc: res.lastDoc });
+    } finally {
+      setLoadingMoreKey(null);
+    }
+  };
+
+  // Automated consolidation & deduplication of existing employees with the same CPF (batched)
+  useEffect(() => {
+    if (!allEmployees || allEmployees.length === 0) return;
+
     const cpfGroups: { [cpf: string]: Employee[] } = {};
-    employees.forEach(emp => {
+    allEmployees.forEach(emp => {
       if (!emp.cpf) return;
       const cleanCpf = emp.cpf.replace(/\D/g, '');
       if (!cleanCpf) return;
-      
-      if (!cpfGroups[cleanCpf]) {
-        cpfGroups[cleanCpf] = [];
-      }
+      if (!cpfGroups[cleanCpf]) cpfGroups[cleanCpf] = [];
       cpfGroups[cleanCpf].push(emp);
     });
 
     const duplicates = Object.values(cpfGroups).filter(group => group.length > 1);
     if (duplicates.length === 0) return;
 
-    console.log(`[Deduplication] Found ${duplicates.length} CPFs with duplicate employee entries.`);
+    const sig = duplicates.map(g => g.map(e => e.id).sort().join(',')).sort().join('|');
+    if (dedupSignatureRef.current === sig) return;
+    dedupSignatureRef.current = sig;
 
-    const runDeduplication = async () => {
-      for (const group of duplicates) {
-        // Find the primary record based on heuristics:
-        // 1. Has photoBase64 (essential for facial recognition)
-        // 2. Active status vs Inactive
-        // 3. Oldest creation (smallest createdAt)
-        // 4. Most fields populated
-        group.sort((a, b) => {
-          if (a.photoBase64 && !b.photoBase64) return -1;
-          if (!a.photoBase64 && b.photoBase64) return 1;
+    const toSave: Employee[] = [];
+    const idsToDelete: string[] = [];
 
-          if (a.status === 'Ativo' && b.status === 'Inativo') return -1;
-          if (a.status === 'Inativo' && b.status === 'Ativo') return 1;
+    for (const group of duplicates) {
+      group.sort((a, b) => {
+        if (a.photoBase64 && !b.photoBase64) return -1;
+        if (!a.photoBase64 && b.photoBase64) return 1;
+        if (a.status === 'Ativo' && b.status === 'Inativo') return -1;
+        if (a.status === 'Inativo' && b.status === 'Ativo') return 1;
+        const createdA = a.createdAt || 0;
+        const createdB = b.createdAt || 0;
+        if (createdA !== createdB) return createdA - createdB;
+        const countFields = (obj: any) => Object.values(obj).filter(v => v !== null && v !== undefined && v !== '').length;
+        return countFields(b) - countFields(a);
+      });
 
-          const createdA = a.createdAt || 0;
-          const createdB = b.createdAt || 0;
-          if (createdA !== createdB) return createdA - createdB;
+      const primary = { ...group[0] };
+      const secondaries = group.slice(1);
 
-          const countFields = (obj: any) => Object.values(obj).filter(v => v !== null && v !== undefined && v !== '').length;
-          return countFields(b) - countFields(a);
-        });
+      const allProjects = new Set([...(primary.projects || [])]);
+      secondaries.forEach(sec => sec.projects?.forEach(p => allProjects.add(p)));
+      if (allProjects.size !== (primary.projects || []).length) {
+        primary.projects = Array.from(allProjects);
+      }
 
-        const primary = { ...group[0] };
-        const secondaries = group.slice(1);
-
-        let changed = false;
-
-        // 1. Merge projects
-        const allProjects = new Set([...(primary.projects || [])]);
-        secondaries.forEach(sec => {
-          if (sec.projects) {
-            sec.projects.forEach(p => allProjects.add(p));
+      secondaries.forEach(sec => {
+        Object.keys(sec).forEach(key => {
+          const k = key as keyof Employee;
+          if (k === 'documents') {
+            if (sec.documents) {
+              primary.documents = primary.documents || {};
+              Object.keys(sec.documents).forEach(docKey => {
+                if (!primary.documents![docKey] && sec.documents![docKey]) {
+                  primary.documents![docKey] = sec.documents![docKey];
+                }
+              });
+            }
+          } else if (k === 'benefits') {
+            if (sec.benefits) {
+              primary.benefits = primary.benefits || {};
+              if (!primary.benefits.va && sec.benefits.va) primary.benefits.va = sec.benefits.va;
+              if (!primary.benefits.vm && sec.benefits.vm) primary.benefits.vm = sec.benefits.vm;
+            }
+          } else if (k === 'uniforms') {
+            if (sec.uniforms) {
+              primary.uniforms = primary.uniforms || {};
+              if (!primary.uniforms.shoeSize && sec.uniforms.shoeSize) primary.uniforms.shoeSize = sec.uniforms.shoeSize;
+              if (!primary.uniforms.pantsSize && sec.uniforms.pantsSize) primary.uniforms.pantsSize = sec.uniforms.pantsSize;
+              if (!primary.uniforms.shirtSize && sec.uniforms.shirtSize) primary.uniforms.shirtSize = sec.uniforms.shirtSize;
+            }
+          } else if ((primary[k] === undefined || primary[k] === null || primary[k] === '') && sec[k] !== undefined && sec[k] !== null && sec[k] !== '') {
+            // @ts-ignore
+            primary[k] = sec[k];
           }
         });
-        if (allProjects.size !== (primary.projects || []).length) {
-          primary.projects = Array.from(allProjects);
-          changed = true;
-        }
+        idsToDelete.push(sec.id);
+      });
 
-        // 2. Merge nested structures and empty/missing fields
-        secondaries.forEach(sec => {
-          Object.keys(sec).forEach(key => {
-            const k = key as keyof Employee;
-            
-            if (k === 'documents') {
-              if (sec.documents) {
-                primary.documents = primary.documents || {};
-                Object.keys(sec.documents).forEach(docKey => {
-                  if (!primary.documents![docKey] && sec.documents![docKey]) {
-                    primary.documents![docKey] = sec.documents![docKey];
-                    changed = true;
-                  }
-                });
-              }
-            } else if (k === 'benefits') {
-              if (sec.benefits) {
-                primary.benefits = primary.benefits || {};
-                if (!primary.benefits.va && sec.benefits.va) { primary.benefits.va = sec.benefits.va; changed = true; }
-                if (!primary.benefits.vm && sec.benefits.vm) { primary.benefits.vm = sec.benefits.vm; changed = true; }
-              }
-            } else if (k === 'uniforms') {
-              if (sec.uniforms) {
-                primary.uniforms = primary.uniforms || {};
-                if (!primary.uniforms.shoeSize && sec.uniforms.shoeSize) { primary.uniforms.shoeSize = sec.uniforms.shoeSize; changed = true; }
-                if (!primary.uniforms.pantsSize && sec.uniforms.pantsSize) { primary.uniforms.pantsSize = sec.uniforms.pantsSize; changed = true; }
-                if (!primary.uniforms.shirtSize && sec.uniforms.shirtSize) { primary.uniforms.shirtSize = sec.uniforms.shirtSize; changed = true; }
-              }
-            } else {
-              if ((primary[k] === undefined || primary[k] === null || primary[k] === '') && sec[k] !== undefined && sec[k] !== null && sec[k] !== '') {
-                // @ts-ignore
-                primary[k] = sec[k];
-                changed = true;
-              }
-            }
-          });
-        });
+      toSave.push(primary);
+    }
 
-        // Save the consolidated primary record
-        await storageService.saveEmployee(primary);
-
-        // Delete other duplicate records from Firestore
-        for (const sec of secondaries) {
-          await storageService.deleteEmployee(sec.id);
-        }
-      }
-    };
-
-    runDeduplication().catch(err => {
-      console.error("[Deduplication] Error cleaning up duplicates:", err);
-    });
-  }, [employees]);
+    if (toSave.length > 0 || idsToDelete.length > 0) {
+      storageService.batchSaveAndDeleteEmployees(toSave, idsToDelete).catch(err => {
+        console.error("[Deduplication] Error cleaning up duplicates:", err);
+      });
+    }
+  }, [allEmployees]);
 
   // Automated cleanup of invalid ServiceExecutions (apontamentos)
   useEffect(() => {
@@ -419,17 +617,17 @@ const App: React.FC = () => {
 
   // Weather Auto-Sync Logic
   useEffect(() => {
-    if (projects.length > 0 && !isWeatherSynced && weatherLogs.length >= 0) {
+    if (projects.length > 0 && !isWeatherSynced && allWeatherLogs.length >= 0) {
       const now = new Date();
       const hour = now.getHours();
       
       // Auto-sync if it's after 6 AM
       if (hour >= 6) {
-        weatherService.syncYesterdayWeather(projects, weatherLogs);
+        weatherService.syncYesterdayWeather(projects, allWeatherLogs);
         setIsWeatherSynced(true);
       }
     }
-  }, [projects, weatherLogs, isWeatherSynced]);
+  }, [projects, allWeatherLogs, isWeatherSynced]);
 
   // Reset dropdowns on view/mode changes
   useEffect(() => {
@@ -632,6 +830,15 @@ const App: React.FC = () => {
       await signOut(auth);
       setCurrentUser(null);
       storageService.setCurrentUser(null);
+      setExtraLogs([]);
+      setExtraTrackings([]);
+      setExtraPhotoReports([]);
+      setExtraWorkDiaries([]);
+      setExtraWeatherLogs([]);
+      setExtraContractMeasurements([]);
+      setExtraEmployees([]);
+      setExtraSecullum([]);
+      dedupSignatureRef.current = '';
       setView('login');
     } catch (error) {
       console.error("Logout Error:", error);
@@ -681,13 +888,13 @@ const App: React.FC = () => {
     setIsProcessing(true);
     try {
       const location = await getCurrentLocation();
-      const result = await geminiService.verifyFace(photo, employees);
+      const result = await geminiService.verifyFace(photo, allEmployees);
 
       if (result.match && result.employeeId) {
-        const employee = employees.find(e => e.id === result.employeeId);
+        const employee = allEmployees.find(e => e.id === result.employeeId);
         if (employee) {
           // Determine if it's an Entry or Exit based on last log
-          const lastLog = logs.find(l => l.employeeId === employee.id);
+          const lastLog = allLogs.find(l => l.employeeId === employee.id);
           const type = (!lastLog || lastLog.type === LogType.OUT) ? LogType.IN : LogType.OUT;
 
           const newLog: TimeLog = {
@@ -901,25 +1108,21 @@ const App: React.FC = () => {
   };
 
   const handleDeleteTrackings = (ids: string[]) => {
-    // 1. Find deleted trackings in the current state to know their service/component paths
-    const deletedTrackings = trackings.filter(t => ids.includes(t.id));
-    
-    // 2. Perform the deletion of labor trackings
-    storageService.deleteLaborTrackings(ids);
+    const deletedTrackings = allTrackings.filter(t => ids.includes(t.id));
     setTrackings(prev => prev.filter(t => !ids.includes(t.id)));
-    
-    // 3. Clean up corresponding ServiceExecution documents if no trackings remain
+    setExtraTrackings(prev => prev.filter(t => !ids.includes(t.id)));
+
     const processedKeys = new Set<string>();
     const executionsToDelete: string[] = [];
     const executionsToUpdate: ServiceExecution[] = [];
-    
+
     deletedTrackings.forEach(t => {
       const pId = t.projectId;
       const sPaths = t.costStructureSelections || [];
       const selections = t.selections || [];
-      
+
       if (!pId) return;
-      
+
       sPaths.forEach(sPath => {
         selections.forEach(sel => {
           const parts = sel.split('|');
@@ -927,43 +1130,36 @@ const App: React.FC = () => {
           for (let i = 1; i <= parts.length; i++) {
             prefixes.push(parts.slice(0, i).join('|'));
           }
-          
+
           prefixes.forEach(prefix => {
             const comboKey = `${pId}|${sPath}|${prefix}`;
             if (processedKeys.has(comboKey)) return;
             processedKeys.add(comboKey);
-            
-            // Check if there are any remaining trackings for this combination
-            const hasRemaining = trackings.some(rem => 
-              !ids.includes(rem.id) &&
-              rem.projectId === pId &&
-              rem.costStructureSelections?.includes(sPath) &&
-              rem.selections?.some(remSel => remSel === prefix || remSel.startsWith(prefix + '|'))
+
+            const hasRemaining = allTrackings.some(
+              rem =>
+                !ids.includes(rem.id) &&
+                rem.projectId === pId &&
+                rem.costStructureSelections?.includes(sPath) &&
+                rem.selections?.some(remSel => remSel === prefix || remSel.startsWith(prefix + '|'))
             );
-            
+
             if (!hasRemaining) {
-              // Find corresponding ServiceExecution
-              const existingExec = serviceExecutions.find(ex => 
-                ex.projectId === pId &&
-                ex.servicePath === sPath &&
-                ex.componentPath === prefix
+              const existingExec = serviceExecutions.find(
+                ex => ex.projectId === pId && ex.servicePath === sPath && ex.componentPath === prefix
               );
-              
+
               if (existingExec) {
                 const hasPlannedDates = !!(existingExec.startDatePlanned || existingExec.endDatePlanned);
                 const hasFvs = !!(existingExec.fvsResults && Object.keys(existingExec.fvsResults).length > 0);
-                
+
                 if (hasPlannedDates || hasFvs) {
-                  // Keep the execution but clear real start/end dates
                   const updatedExec = { ...existingExec };
                   delete updatedExec.startDateReal;
                   delete updatedExec.endDateReal;
                   executionsToUpdate.push(updatedExec);
-                  storageService.saveServiceExecution(updatedExec);
                 } else {
-                  // Delete the execution completely
                   executionsToDelete.push(existingExec.id);
-                  storageService.deleteServiceExecutions([existingExec.id]);
                 }
               }
             }
@@ -971,8 +1167,9 @@ const App: React.FC = () => {
         });
       });
     });
-    
-    // Synchronously update serviceExecutions state
+
+    storageService.deleteTrackingsAndSyncExecutions(ids, executionsToUpdate, executionsToDelete);
+
     if (executionsToDelete.length > 0 || executionsToUpdate.length > 0) {
       setServiceExecutions(prev => {
         let updated = prev;
@@ -1032,11 +1229,32 @@ const App: React.FC = () => {
   };
 
   const handleUpdateProjectTeams = (projectId: string, teams: string[]) => {
-    const project = projects.find(p => p.id === projectId);
-    if (project) {
-      const updatedProject = { ...project, teams };
-      storageService.saveProject(updatedProject);
-    }
+    setProjects(prev => prev.map(p => (p.id === projectId ? { ...p, teams } : p)));
+    storageService.updateProjectTeams(projectId, teams);
+  };
+
+  const handleSavePhotographicReport = async (report: PhotographicReport) => {
+    const ownedReport: PhotographicReport = {
+      ...report,
+      ownerId: report.ownerId || currentUser?.id,
+      createdByUid: report.createdByUid || currentUser?.id
+    };
+    setPhotographicReports(prev => {
+      const idx = prev.findIndex(r => r.id === ownedReport.id);
+      if (idx >= 0) {
+        const next = [...prev];
+        next[idx] = ownedReport;
+        return next;
+      }
+      return [ownedReport, ...prev];
+    });
+    await storageService.savePhotographicReport(ownedReport);
+  };
+
+  const handleDeletePhotographicReport = async (id: string) => {
+    setPhotographicReports(prev => prev.filter(r => r.id !== id));
+    setExtraPhotoReports(prev => prev.filter(r => r.id !== id));
+    await storageService.deletePhotographicReport(id);
   };
 
   const handleCreateUser = async () => {
@@ -1159,7 +1377,6 @@ const App: React.FC = () => {
         cpf: newUserCPF,
         phone: newUserPhone,
         email: newUserEmail,
-        password: newUserPassword,
         companies: newUserCompanies,
         projects: newUserProjects,
         role: newUserRole,
@@ -1195,7 +1412,7 @@ const App: React.FC = () => {
     setNewUserCPF(user.cpf);
     setNewUserPhone(user.phone);
     setNewUserEmail(user.email);
-    setNewUserPassword(user.password || '');
+    setNewUserPassword('');
     setNewUserCompanies(user.companies || []);
     setNewUserProjects(user.projects || []);
     setNewUserRole(user.role);
@@ -1573,6 +1790,12 @@ const App: React.FC = () => {
                 >
                   <i className="fas fa-book w-4"></i> Diário de Obras
                 </button>
+                <button 
+                  onClick={() => setView('photographic_report')}
+                  className={`w-full text-left px-6 py-2.5 rounded-r-xl transition flex items-center gap-3 text-sm ${view === 'photographic_report' ? 'bg-indigo-800 text-white' : 'text-indigo-100 hover:bg-indigo-800/30'}`}
+                >
+                  <i className="fas fa-camera w-4"></i> Relatório Fotográfico
+                </button>
               </div>
             )}
           </div>
@@ -1633,6 +1856,9 @@ const App: React.FC = () => {
             {view === 'measurements' && 'Medição de Contratos'}
             {view === 'labor_tracking' && 'Apontamento de Mão-de-Obra'}
             {view === 'planning' && 'Planejamento de Obras'}
+            {view === 'quality' && 'Cadastro FVS'}
+            {view === 'work_diary' && 'Diário de Obras'}
+            {view === 'photographic_report' && 'Relatório Fotográfico'}
             {view === 'weather' && 'Histórico Climático'}
           </h1>
           <div className="flex items-center gap-4">
@@ -1663,9 +1889,9 @@ const App: React.FC = () => {
             <div className="max-w-7xl mx-auto">
               <MainDashboard 
                 projects={projects}
-                employees={employees}
-                logs={logs}
-                weatherLogs={weatherLogs}
+                employees={allEmployees}
+                logs={allLogs}
+                weatherLogs={allWeatherLogs}
                 serviceExecutions={serviceExecutions}
                 fvs={fvsList}
                 currentUser={currentUser}
@@ -1676,14 +1902,17 @@ const App: React.FC = () => {
           {/* Register Point View */}
           {view === 'register' && (
             <TimeTrackingModule 
-              employees={employees}
-              logs={logs}
+              employees={allEmployees}
+              logs={allLogs}
               projects={projects}
               companies={companies}
               onRegisterPoint={handlePointRegistration}
               onImportLogs={handleImportLogs}
               onDeleteLogs={handleDeleteLogs}
               isProcessing={isProcessing}
+              hasMoreLogs={logsMeta.hasMore}
+              isLoadingMoreLogs={loadingMoreKey === 'logs'}
+              onLoadMoreLogs={handleLoadMoreLogs}
             />
           )}
 
@@ -2777,18 +3006,18 @@ const App: React.FC = () => {
                 {/* Grouping Logic */}
                 {(() => {
                   const today = new Date().toDateString();
-                  const todayLogs = logs.filter(l => {
+                  const todayLogs = allLogs.filter(l => {
                     const isToday = new Date(l.timestamp).toDateString() === today;
                     if (!isToday) return false;
                     if (!currentUser || currentUser.role === UserRole.ADMIN) return true;
-                    const emp = employees.find(e => e.id === l.employeeId);
+                    const emp = allEmployees.find(e => e.id === l.employeeId);
                     return emp && currentUser.companies?.includes(emp.company) && emp.projects?.some(p => currentUser.projects?.includes(p));
                   });
                   
                   // Group by project
                   const projectGroups: { [key: string]: any[] } = {};
                   
-                  employees.filter(emp => 
+                  allEmployees.filter(emp => 
                     !currentUser || 
                     currentUser.role === UserRole.ADMIN || 
                     (currentUser.companies?.includes(emp.company) && emp.projects?.some(p => currentUser.projects?.includes(p)))
@@ -2954,12 +3183,12 @@ const App: React.FC = () => {
                   const [endY, endM, endD] = reportEndDate.split('-').map(Number);
                   const end = new Date(endY, endM - 1, endD, 23, 59, 59, 999);
 
-                  const filteredLogs = logs.filter(l => {
+                  const filteredLogs = allLogs.filter(l => {
                     const logDate = new Date(l.timestamp);
                     return logDate >= start && logDate <= end;
                   });
 
-                  const filteredEmployees = employees.filter(emp => {
+                  const filteredEmployees = allEmployees.filter(emp => {
                     const companyMatch = selectedCompanies.length === 0 || selectedCompanies.includes(emp.company);
                     const projectMatch = selectedProjects.length === 0 || emp.projects?.some(p => selectedProjects.includes(p));
                     const accessMatch = !currentUser || currentUser.role === UserRole.ADMIN || (currentUser.companies?.includes(emp.company) && emp.projects?.some(p => currentUser.projects?.includes(p)));
@@ -3090,6 +3319,18 @@ const App: React.FC = () => {
                     </div>
                   ));
                 })()}
+                {logsMeta.hasMore && (
+                  <div className="mt-6 flex justify-center">
+                    <button
+                      type="button"
+                      onClick={handleLoadMoreLogs}
+                      disabled={loadingMoreKey === 'logs'}
+                      className="px-6 py-2.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold text-xs rounded-xl border border-indigo-200 transition disabled:opacity-50"
+                    >
+                      {loadingMoreKey === 'logs' ? 'Carregando...' : 'Carregar registros de ponto anteriores'}
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -3109,11 +3350,11 @@ const App: React.FC = () => {
                 </div>
 
                 <LaborTrackingView 
-                  employees={employees}
+                  employees={allEmployees}
                   suppliers={suppliers}
                   projects={userProjects}
-                  logs={logs}
-                  trackings={trackings}
+                  logs={allLogs}
+                  trackings={allTrackings}
                   serviceExecutions={serviceExecutions}
                   onSave={handleSaveTracking}
                   onSaveMany={handleSaveTrackings}
@@ -3130,6 +3371,18 @@ const App: React.FC = () => {
                     });
                   }}
                 />
+                {trackingsMeta.hasMore && (
+                  <div className="mt-6 flex justify-center">
+                    <button
+                      type="button"
+                      onClick={handleLoadMoreTrackings}
+                      disabled={loadingMoreKey === 'trackings'}
+                      className="px-6 py-2.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold text-xs rounded-xl border border-indigo-200 transition disabled:opacity-50"
+                    >
+                      {loadingMoreKey === 'trackings' ? 'Carregando...' : 'Carregar apontamentos anteriores'}
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -3150,13 +3403,13 @@ const App: React.FC = () => {
 
                 <ContractMeasurementsView 
                   contracts={contracts}
-                  measurements={contractMeasurements}
+                  measurements={allContractMeasurements}
                   companies={userCompanies}
                   projects={userProjects}
                   suppliers={suppliers}
                   users={users}
-                  employees={employees}
-                  laborTracking={trackings}
+                  employees={allEmployees}
+                  laborTracking={allTrackings}
                   onSaveContract={handleSaveContract}
                   onSaveMeasurement={handleSaveContractMeasurement}
                   onDeleteMeasurement={handleDeleteContractMeasurement}
@@ -3171,6 +3424,18 @@ const App: React.FC = () => {
                     });
                   }}
                 />
+                {contractMeasurementsMeta.hasMore && (
+                  <div className="mt-6 flex justify-center">
+                    <button
+                      type="button"
+                      onClick={handleLoadMoreContractMeasurements}
+                      disabled={loadingMoreKey === 'contractmeasurements'}
+                      className="px-6 py-2.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold text-xs rounded-xl border border-indigo-200 transition disabled:opacity-50"
+                    >
+                      {loadingMoreKey === 'contractmeasurements' ? 'Carregando...' : 'Carregar medições anteriores'}
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -3193,8 +3458,8 @@ const App: React.FC = () => {
                   projects={userProjects} 
                   serviceExecutions={serviceExecutions}
                   onSaveExecution={handleSaveServiceExecution}
-                  trackings={trackings}
-                  employees={employees}
+                  trackings={allTrackings}
+                  employees={allEmployees}
                   suppliers={suppliers}
                   fvsList={fvsList}
                   onFeedback={handleFeedback}
@@ -3248,14 +3513,67 @@ const App: React.FC = () => {
 
                 <WorkDiaryReport
                   projects={userProjects}
-                  employees={employees}
-                  laborTrackings={trackings}
+                  employees={allEmployees}
+                  laborTrackings={allTrackings}
                   serviceExecutions={serviceExecutions}
-                  weatherLogs={weatherLogs}
-                  workDiaries={workDiaries}
+                  weatherLogs={allWeatherLogs}
+                  workDiaries={allWorkDiaries}
+                  photographicReports={allPhotographicReports}
                   onFeedback={handleFeedback}
                   currentUser={currentUser}
                   jobFunctions={jobFunctions}
+                />
+                {workDiariesMeta.hasMore && (
+                  <div className="mt-6 flex justify-center">
+                    <button
+                      type="button"
+                      onClick={handleLoadMoreWorkDiaries}
+                      disabled={loadingMoreKey === 'workdiaries'}
+                      className="px-6 py-2.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold text-xs rounded-xl border border-indigo-200 transition disabled:opacity-50"
+                    >
+                      {loadingMoreKey === 'workdiaries' ? 'Carregando...' : 'Carregar diários anteriores'}
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Relatório Fotográfico */}
+          {view === 'photographic_report' && currentUser && (
+            <div className="max-w-full mx-auto space-y-8">
+              <div className="bg-white p-8 rounded-3xl shadow-xl border border-slate-200">
+                <div className="flex items-center gap-4 mb-8">
+                  <div className="w-12 h-12 bg-indigo-100 rounded-2xl flex items-center justify-center text-indigo-600">
+                    <i className="fas fa-camera text-xl"></i>
+                  </div>
+                  <div>
+                    <h2 className="text-2xl font-bold text-slate-800 tracking-tight">Relatório Fotográfico</h2>
+                    <p className="text-slate-500 text-sm italic">Registre fotos em campo vinculadas à unidade, executante, serviço e localização automática para integração ao Diário de Obras.</p>
+                  </div>
+                </div>
+
+                <PhotographicReportView
+                  projects={userProjects}
+                  employees={allEmployees}
+                  suppliers={suppliers}
+                  serviceExecutions={serviceExecutions}
+                  photographicReports={allPhotographicReports}
+                  currentUser={currentUser}
+                  onSaveReport={handleSavePhotographicReport}
+                  onDeleteReport={handleDeletePhotographicReport}
+                  onFeedback={handleFeedback}
+                  hasMoreReports={photoReportsMeta.hasMore}
+                  isLoadingMoreReports={loadingMoreKey === 'photoreports'}
+                  onLoadMoreReports={handleLoadMorePhotoReports}
+                  onConfirm={(title, message, onConfirm) => {
+                    setConfirmModal({
+                      isOpen: true,
+                      title,
+                      message,
+                      onConfirm
+                    });
+                  }}
                 />
               </div>
             </div>
@@ -3265,7 +3583,10 @@ const App: React.FC = () => {
           {view === 'weather' && (
             <WeatherView 
               projects={projects}
-              weatherLogs={weatherLogs}
+              weatherLogs={allWeatherLogs}
+              hasMore={weatherLogsMeta.hasMore}
+              isLoadingMore={loadingMoreKey === 'weatherlogs'}
+              onLoadMore={handleLoadMoreWeatherLogs}
             />
           )}
 
@@ -3301,8 +3622,8 @@ const App: React.FC = () => {
               </div>
               
               <EmployeeAdminView 
-                employees={employees}
-                secullumEmployees={secullumEmployees}
+                employees={allEmployees}
+                secullumEmployees={allSecullumEmployees}
                 companies={companies}
                 projects={userProjects}
                 jobFunctions={jobFunctions}
@@ -3312,6 +3633,18 @@ const App: React.FC = () => {
                 onSaveJobFunction={(jf) => storageService.saveJobFunction(jf)}
                 onFeedback={handleFeedback}
               />
+              {employeesMeta.hasMore && (
+                <div className="mt-6 flex justify-center">
+                  <button
+                    type="button"
+                    onClick={handleLoadMoreEmployees}
+                    disabled={loadingMoreKey === 'employees'}
+                    className="px-6 py-2.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold text-xs rounded-xl border border-indigo-200 transition disabled:opacity-50"
+                  >
+                    {loadingMoreKey === 'employees' ? 'Carregando...' : 'Carregar mais colaboradores'}
+                  </button>
+                </div>
+              )}
             </div>
           )}
 

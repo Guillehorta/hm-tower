@@ -16,7 +16,6 @@ export interface User {
   cpf: string;
   phone: string;
   email: string;
-  password?: string;
   companies: string[];
   projects: string[];
   role: UserRole;
@@ -33,6 +32,7 @@ export interface Company {
   id: string;
   name: string;
   cnpj: string;
+  ownerId?: string;
   createdAt: number;
 }
 
@@ -97,6 +97,7 @@ export interface Project {
   longitude?: number;
   city?: string;
   managerId?: string;
+  ownerId?: string;
   createdAt: number;
 }
 
@@ -120,12 +121,14 @@ export interface WeatherLog {
     conditionCode: number;
   };
   precipitation: number;
+  ownerId?: string;
   createdAt: number;
 }
 
 export interface JobFunction {
   id: string;
   name: string;
+  ownerId?: string;
   createdAt: number;
 }
 
@@ -146,6 +149,7 @@ export interface Employee {
   pixKey?: string;
   pixType?: 'CPF' | 'CNPJ' | 'Telefone' | 'Email';
   dailyRate?: number;
+  ownerId?: string;
   createdAt: number;
 
   // New fields for Personal Info
@@ -216,6 +220,7 @@ export interface Contract {
   supplierName: string;
   description: string;
   items: ContractItem[];
+  ownerId?: string;
   createdAt: number;
 }
 
@@ -252,6 +257,7 @@ export interface ContractMeasurement {
   observations?: string;
   status: 'draft' | 'completed';
   finalizedBy?: string;
+  ownerId?: string;
   createdAt: number;
 }
 
@@ -265,6 +271,7 @@ export interface DailyMeasurement {
   entries: MeasurementEntry[];
   observations?: string;
   status: 'draft' | 'completed';
+  ownerId?: string;
   createdAt: number;
 }
 
@@ -278,6 +285,7 @@ export interface TimeLog {
   capturedPhoto: string;
   verified: boolean;
   confidence: number;
+  ownerId?: string;
 }
 
 export interface LaborTracking {
@@ -290,6 +298,7 @@ export interface LaborTracking {
   team?: string;
   selections: string[]; // Array of paths like "cuId|bId|fId|uId"
   costStructureSelections?: string[]; // Array of paths like "ccId|sId|ssId|svId"
+  ownerId?: string;
   createdAt: number;
 }
 
@@ -318,6 +327,7 @@ export interface Supplier {
     pixType?: 'CPF' | 'CNPJ' | 'Telefone' | 'Email';
   };
   projects?: string[]; // Added for multi-project consistency
+  ownerId?: string;
   createdAt: number;
 }
 
@@ -350,6 +360,7 @@ export interface FVS {
     base64: string;
   };
   items: FVSItem[];
+  ownerId?: string;
   createdAt: number;
 }
 
@@ -373,6 +384,8 @@ export interface ServiceExecution {
       [subItemId: string]: string; // Base64 image data for evidence
     }
   };
+  ownerId?: string;
+  createdAt?: number;
 }
 
 export interface SecullumEmployee {
@@ -380,6 +393,7 @@ export interface SecullumEmployee {
   data: any; // Raw JSON from API
   lastImportedAt: number;
   linkedEmployeeId?: string; // ID of the local Employee record if linked
+  ownerId?: string;
 }
 
 export interface WorkDiary {
@@ -407,5 +421,27 @@ export interface WorkDiary {
   signedBy?: string;
   signedAt?: number;
   generalNotes: string;
+  ownerId?: string;
+  createdAt: number;
+}
+
+export interface PhotographicReport {
+  id: string;
+  projectId: string;
+  date: string; // YYYY-MM-DD (captured automatically)
+  capturedAt: number; // exact timestamp in ms
+  photoBase64: string;
+  location: Location; // automatic latitude/longitude
+  componentPath: string; // Selected EAP path (e.g. cuId|bId|fId|uId)
+  componentName: string; // Human-readable unit/component label
+  executorType: 'Colaborador' | 'Prestador de Serviço';
+  executorId: string; // employeeId or supplierId
+  executorName: string;
+  servicePath: string; // ccId|sId|ssId|svId
+  serviceName: string;
+  observation?: string;
+  createdBy?: string;
+  createdByUid?: string;
+  ownerId?: string;
   createdAt: number;
 }

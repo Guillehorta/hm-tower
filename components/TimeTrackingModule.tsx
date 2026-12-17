@@ -26,6 +26,9 @@ interface TimeTrackingModuleProps {
   onImportLogs: (logs: TimeLog[]) => Promise<void>;
   onDeleteLogs: (ids: string[]) => Promise<void>;
   isProcessing: boolean;
+  hasMoreLogs?: boolean;
+  isLoadingMoreLogs?: boolean;
+  onLoadMoreLogs?: () => void;
 }
 
 export const TimeTrackingModule: React.FC<TimeTrackingModuleProps> = ({
@@ -36,7 +39,10 @@ export const TimeTrackingModule: React.FC<TimeTrackingModuleProps> = ({
   onRegisterPoint,
   onImportLogs,
   onDeleteLogs,
-  isProcessing
+  isProcessing,
+  hasMoreLogs = false,
+  isLoadingMoreLogs = false,
+  onLoadMoreLogs
 }) => {
   const [activeTab, setActiveTab] = useState<'biometric' | 'api'>('biometric');
   const [searchTerm, setSearchTerm] = useState('');
@@ -561,6 +567,18 @@ Status Final: 200 OK - Integrado.`);
             </tbody>
           </table>
         </div>
+        {hasMoreLogs && onLoadMoreLogs && (
+          <div className="p-4 border-t border-slate-100 flex justify-center">
+            <button
+              type="button"
+              onClick={onLoadMoreLogs}
+              disabled={isLoadingMoreLogs}
+              className="px-6 py-2.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold text-xs rounded-xl border border-indigo-200 transition disabled:opacity-50"
+            >
+              {isLoadingMoreLogs ? 'Carregando...' : 'Carregar registros anteriores'}
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );
