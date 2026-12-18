@@ -28,6 +28,14 @@ function getUid(): string | null {
   return auth.currentUser?.uid || null;
 }
 
+let explicitAdminMode: boolean | null = null;
+
+function isEffectiveAdmin(): boolean {
+  const user = auth.currentUser;
+  const isBootstrap = Boolean(user && user.email === 'guillehorta81@gmail.com' && user.emailVerified);
+  return explicitAdminMode !== null ? explicitAdminMode || isBootstrap : isBootstrap;
+}
+
 function getLocalSecullumKey(): string {
   const uid = getUid() || 'anon';
   return `fs_cache_${uid}_secullum_employees`;
@@ -81,6 +89,10 @@ export interface SecullumPageMeta {
 }
 
 export const secullumService = {
+  setAdminMode(isAdmin: boolean) {
+    explicitAdminMode = isAdmin;
+  },
+
   async upsertEmployees(employeesData: any[]): Promise<void> {
     const uid = getUid();
     if (!uid) return;
@@ -142,18 +154,22 @@ export const secullumService = {
       return () => {};
     }
 
+    const adminView = isEffectiveAdmin();
     let unsub = () => {};
     try {
-      const q = query(
-        collection(db, SECULLUM_COLLECTION),
-        where('ownerId', '==', uid),
-        orderBy('lastImportedAt', 'desc'),
-        limit(pageSize)
-      );
+      const q = adminView
+        ? query(collection(db, SECULLUM_COLLECTION), limit(pageSize))
+        : query(
+            collection(db, SECULLUM_COLLECTION),
+            where('ownerId', '==', uid),
+            orderBy('lastImportedAt', 'desc'),
+            limit(pageSize)
+          );
       unsub = onSnapshot(q, (snapshot) => {
         const data = snapshot.docs
           .map(d => d.data() as SecullumEmployee)
-          .filter(emp => !emp.id.endsWith('_sync_metadata') && emp.id !== 'sync_metadata');
+          .filter(emp => !emp.id.endsWith('_sync_metadata') && emp.id !== 'sync_metadata')
+          .sort((a, b) => (b.lastImportedAt || 0) - (a.lastImportedAt || 0));
 
         saveLocalSecullumEmployees(data);
         onPageMeta?.({
@@ -185,18 +201,22 @@ export const secullumService = {
     const uid = getUid();
     if (!uid || !lastDoc) return { items: [], hasMore: false, lastDoc: null };
 
+    const adminView = isEffectiveAdmin();
     try {
-      const q = query(
-        collection(db, SECULLUM_COLLECTION),
-        where('ownerId', '==', uid),
-        orderBy('lastImportedAt', 'desc'),
-        startAfter(lastDoc),
-        limit(pageSize)
-      );
+      const q = adminView
+        ? query(collection(db, SECULLUM_COLLECTION), startAfter(lastDoc), limit(pageSize))
+        : query(
+            collection(db, SECULLUM_COLLECTION),
+            where('ownerId', '==', uid),
+            orderBy('lastImportedAt', 'desc'),
+            startAfter(lastDoc),
+            limit(pageSize)
+          );
       const snap = await getDocs(q);
       const items = snap.docs
         .map(d => d.data() as SecullumEmployee)
-        .filter(emp => !emp.id.endsWith('_sync_metadata') && emp.id !== 'sync_metadata');
+        .filter(emp => !emp.id.endsWith('_sync_metadata') && emp.id !== 'sync_metadata')
+        .sort((a, b) => (b.lastImportedAt || 0) - (a.lastImportedAt || 0));
       return {
         items,
         hasMore: snap.docs.length === pageSize,
@@ -211,17 +231,21 @@ export const secullumService = {
   async getAllSecullumEmployees(maxItems = 200): Promise<SecullumEmployee[]> {
     const uid = getUid();
     if (!uid) return [];
+    const adminView = isEffectiveAdmin();
     try {
-      const q = query(
-        collection(db, SECULLUM_COLLECTION),
-        where('ownerId', '==', uid),
-        orderBy('lastImportedAt', 'desc'),
-        limit(maxItems)
-      );
+      const q = adminView
+        ? query(collection(db, SECULLUM_COLLECTION), limit(maxItems))
+        : query(
+            collection(db, SECULLUM_COLLECTION),
+            where('ownerId', '==', uid),
+            orderBy('lastImportedAt', 'desc'),
+            limit(maxItems)
+          );
       const querySnapshot = await getDocs(q);
       const data = querySnapshot.docs
         .map(d => d.data() as SecullumEmployee)
-        .filter(emp => !emp.id.endsWith('_sync_metadata') && emp.id !== 'sync_metadata');
+        .filter(emp => !emp.id.endsWith('_sync_metadata') && emp.id !== 'sync_metadata')
+        .sort((a, b) => (b.lastImportedAt || 0) - (a.lastImportedAt || 0));
       saveLocalSecullumEmployees(data);
       return data;
     } catch (error) {

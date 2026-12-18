@@ -44,7 +44,45 @@ service cloud.firestore {
       return data.ownerId is string &&
              data.ownerId.size() > 0 &&
              data.ownerId.size() <= 128 &&
+             (data.ownerId == request.auth.uid || isVerifiedAdmin());
+    }
+
+    function isExistingOwnedByCurrentUser(data) {
+      return ('ownerId' in data) &&
+             data.ownerId is string &&
              data.ownerId == request.auth.uid;
+    }
+
+    function isLegacyDoc(data) {
+      return !('ownerId' in data) || !(data.ownerId is string) || data.ownerId.size() == 0;
+    }
+
+    function canReadDoc(data) {
+      return isExistingOwnedByCurrentUser(data) || isVerifiedAdmin();
+    }
+
+    function canUpdateOwnedOrLegacy(existingData, incomingData, ownerAllowedKeys, adminLegacyAllowedKeys) {
+      return (
+        isExistingOwnedByCurrentUser(existingData) &&
+        incomingData.ownerId == existingData.ownerId &&
+        (!('createdAt' in existingData) || incomingData.createdAt == existingData.createdAt) &&
+        incomingData.diff(existingData).affectedKeys().hasOnly(ownerAllowedKeys)
+      ) || (
+        isVerifiedAdmin() &&
+        (
+          (
+            isLegacyDoc(existingData) &&
+            incomingData.ownerId == request.auth.uid &&
+            (!('createdAt' in existingData) || incomingData.createdAt == existingData.createdAt) &&
+            incomingData.diff(existingData).addedKeys().union(incomingData.diff(existingData).changedKeys()).hasOnly(adminLegacyAllowedKeys)
+          ) || (
+            !isLegacyDoc(existingData) &&
+            incomingData.ownerId == existingData.ownerId &&
+            (!('createdAt' in existingData) || incomingData.createdAt == existingData.createdAt) &&
+            incomingData.diff(existingData).addedKeys().union(incomingData.diff(existingData).changedKeys()).hasOnly(ownerAllowedKeys)
+          )
+        )
+      );
     }
 
     function isOptionalString(data, key, maxLen) {
@@ -457,241 +495,285 @@ service cloud.firestore {
 
     // ===============================================================
     // Owner-Scoped Domain Collections
+    // (Verified admins may also read/claim legacy documents missing ownerId)
     // ===============================================================
 
     match /companies/{docId} {
-      allow get: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
-      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow get: if isSignedIn() && isValidId(docId) && canReadDoc(existing());
+      allow list: if isSignedIn() && canReadDoc(existing());
       allow create: if isSignedIn() && isValidId(docId) && isValidCompany(incoming()) && incoming().ownerId == request.auth.uid;
       allow update: if isSignedIn() && isValidId(docId) && isValidCompany(incoming()) &&
-        existing().ownerId == request.auth.uid &&
-        incoming().ownerId == existing().ownerId &&
-        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'cnpj']);
-      allow delete: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
+        canUpdateOwnedOrLegacy(existing(), incoming(),
+          ['name', 'cnpj'],
+          ['name', 'cnpj', 'ownerId', 'createdAt']
+        );
+      allow delete: if isSignedIn() && isValidId(docId) && canReadDoc(existing());
     }
 
     match /projects/{docId} {
-      allow get: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
-      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow get: if isSignedIn() && isValidId(docId) && canReadDoc(existing());
+      allow list: if isSignedIn() && canReadDoc(existing());
       allow create: if isSignedIn() && isValidId(docId) && isValidProject(incoming()) && incoming().ownerId == request.auth.uid;
       allow update: if isSignedIn() && isValidId(docId) && isValidProject(incoming()) &&
-        existing().ownerId == request.auth.uid &&
-        incoming().ownerId == existing().ownerId &&
-        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
-        incoming().diff(existing()).affectedKeys().hasOnly([
-          'code', 'name', 'status', 'constructionUnits', 'costStructure',
-          'fvsMapping', 'teams', 'latitude', 'longitude', 'city', 'managerId'
-        ]);
-      allow delete: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
+        canUpdateOwnedOrLegacy(existing(), incoming(),
+          [
+            'code', 'name', 'status', 'constructionUnits', 'costStructure',
+            'fvsMapping', 'teams', 'latitude', 'longitude', 'city', 'managerId'
+          ],
+          [
+            'code', 'name', 'status', 'constructionUnits', 'costStructure',
+            'fvsMapping', 'teams', 'latitude', 'longitude', 'city', 'managerId',
+            'ownerId', 'createdAt'
+          ]
+        );
+      allow delete: if isSignedIn() && isValidId(docId) && canReadDoc(existing());
     }
 
     match /employees/{docId} {
-      allow get: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
-      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow get: if isSignedIn() && isValidId(docId) && canReadDoc(existing());
+      allow list: if isSignedIn() && canReadDoc(existing());
       allow create: if isSignedIn() && isValidId(docId) && isValidEmployee(incoming()) && incoming().ownerId == request.auth.uid;
       allow update: if isSignedIn() && isValidId(docId) && isValidEmployee(incoming()) &&
-        existing().ownerId == request.auth.uid &&
-        incoming().ownerId == existing().ownerId &&
-        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
-        incoming().diff(existing()).affectedKeys().hasOnly([
-          'name', 'role', 'jobFunction', 'department', 'company', 'projects',
-          'admissionDate', 'cpf', 'birthDate', 'regime', 'status', 'photoBase64',
-          'pixKey', 'pixType', 'dailyRate',
-          'phone', 'email', 'address', 'neighborhood', 'city', 'zipCode', 'state',
-          'cbo', 'salary', 'entryTime', 'exitTime', 'weeklyHours', 'education',
-          'unionContribution', 'clockIn', 'advancePayment', 'needsVT', 'vtTermFilled',
-          'experiencePeriod', 'benefits', 'documents', 'uniforms'
-        ]);
-      allow delete: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
+        canUpdateOwnedOrLegacy(existing(), incoming(),
+          [
+            'name', 'role', 'jobFunction', 'department', 'company', 'projects',
+            'admissionDate', 'cpf', 'birthDate', 'regime', 'status', 'photoBase64',
+            'pixKey', 'pixType', 'dailyRate',
+            'phone', 'email', 'address', 'neighborhood', 'city', 'zipCode', 'state',
+            'cbo', 'salary', 'entryTime', 'exitTime', 'weeklyHours', 'education',
+            'unionContribution', 'clockIn', 'advancePayment', 'needsVT', 'vtTermFilled',
+            'experiencePeriod', 'benefits', 'documents', 'uniforms'
+          ],
+          [
+            'name', 'role', 'jobFunction', 'department', 'company', 'projects',
+            'admissionDate', 'cpf', 'birthDate', 'regime', 'status', 'photoBase64',
+            'pixKey', 'pixType', 'dailyRate',
+            'phone', 'email', 'address', 'neighborhood', 'city', 'zipCode', 'state',
+            'cbo', 'salary', 'entryTime', 'exitTime', 'weeklyHours', 'education',
+            'unionContribution', 'clockIn', 'advancePayment', 'needsVT', 'vtTermFilled',
+            'experiencePeriod', 'benefits', 'documents', 'uniforms',
+            'ownerId', 'createdAt'
+          ]
+        );
+      allow delete: if isSignedIn() && isValidId(docId) && canReadDoc(existing());
     }
 
     match /suppliers/{docId} {
-      allow get: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
-      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow get: if isSignedIn() && isValidId(docId) && canReadDoc(existing());
+      allow list: if isSignedIn() && canReadDoc(existing());
       allow create: if isSignedIn() && isValidId(docId) && isValidSupplier(incoming()) && incoming().ownerId == request.auth.uid;
       allow update: if isSignedIn() && isValidId(docId) && isValidSupplier(incoming()) &&
-        existing().ownerId == request.auth.uid &&
-        incoming().ownerId == existing().ownerId &&
-        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
-        incoming().diff(existing()).affectedKeys().hasOnly([
-          'name', 'type', 'document', 'email', 'phone', 'contractDate',
-          'openingDate', 'registrationStatus', 'bankInfo', 'projects'
-        ]);
-      allow delete: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
+        canUpdateOwnedOrLegacy(existing(), incoming(),
+          [
+            'name', 'type', 'document', 'email', 'phone', 'contractDate',
+            'openingDate', 'registrationStatus', 'bankInfo', 'projects'
+          ],
+          [
+            'name', 'type', 'document', 'email', 'phone', 'contractDate',
+            'openingDate', 'registrationStatus', 'bankInfo', 'projects',
+            'ownerId', 'createdAt'
+          ]
+        );
+      allow delete: if isSignedIn() && isValidId(docId) && canReadDoc(existing());
     }
 
     match /contracts/{docId} {
-      allow get: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
-      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow get: if isSignedIn() && isValidId(docId) && canReadDoc(existing());
+      allow list: if isSignedIn() && canReadDoc(existing());
       allow create: if isSignedIn() && isValidId(docId) && isValidContract(incoming()) && incoming().ownerId == request.auth.uid;
       allow update: if isSignedIn() && isValidId(docId) && isValidContract(incoming()) &&
-        existing().ownerId == request.auth.uid &&
-        incoming().ownerId == existing().ownerId &&
-        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
-        incoming().diff(existing()).affectedKeys().hasOnly([
-          'number', 'companyId', 'projectId', 'supplierName', 'description', 'items'
-        ]);
-      allow delete: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
+        canUpdateOwnedOrLegacy(existing(), incoming(),
+          ['number', 'companyId', 'projectId', 'supplierName', 'description', 'items'],
+          ['number', 'companyId', 'projectId', 'supplierName', 'description', 'items', 'ownerId', 'createdAt']
+        );
+      allow delete: if isSignedIn() && isValidId(docId) && canReadDoc(existing());
     }
 
     match /contractmeasurements/{docId} {
-      allow get: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
-      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow get: if isSignedIn() && isValidId(docId) && canReadDoc(existing());
+      allow list: if isSignedIn() && canReadDoc(existing());
       allow create: if isSignedIn() && isValidId(docId) && isValidContractMeasurement(incoming()) && incoming().ownerId == request.auth.uid;
       allow update: if isSignedIn() && isValidId(docId) && isValidContractMeasurement(incoming()) &&
-        existing().ownerId == request.auth.uid &&
-        incoming().ownerId == existing().ownerId &&
-        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
-        incoming().diff(existing()).affectedKeys().hasOnly([
-          'contractId', 'measurementNumber', 'date', 'startDate', 'endDate',
-          'dueDate', 'items', 'extraItems', 'observations', 'status', 'finalizedBy'
-        ]);
-      allow delete: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
+        canUpdateOwnedOrLegacy(existing(), incoming(),
+          [
+            'contractId', 'measurementNumber', 'date', 'startDate', 'endDate',
+            'dueDate', 'items', 'extraItems', 'observations', 'status', 'finalizedBy'
+          ],
+          [
+            'contractId', 'measurementNumber', 'date', 'startDate', 'endDate',
+            'dueDate', 'items', 'extraItems', 'observations', 'status', 'finalizedBy',
+            'ownerId', 'createdAt'
+          ]
+        );
+      allow delete: if isSignedIn() && isValidId(docId) && canReadDoc(existing());
     }
 
     match /jobfunctions/{docId} {
-      allow get: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
-      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow get: if isSignedIn() && isValidId(docId) && canReadDoc(existing());
+      allow list: if isSignedIn() && canReadDoc(existing());
       allow create: if isSignedIn() && isValidId(docId) && isValidJobFunction(incoming()) && incoming().ownerId == request.auth.uid;
       allow update: if isSignedIn() && isValidId(docId) && isValidJobFunction(incoming()) &&
-        existing().ownerId == request.auth.uid &&
-        incoming().ownerId == existing().ownerId &&
-        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['name']);
-      allow delete: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
+        canUpdateOwnedOrLegacy(existing(), incoming(),
+          ['name'],
+          ['name', 'ownerId', 'createdAt']
+        );
+      allow delete: if isSignedIn() && isValidId(docId) && canReadDoc(existing());
     }
 
     match /labortracking/{docId} {
-      allow get: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
-      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow get: if isSignedIn() && isValidId(docId) && canReadDoc(existing());
+      allow list: if isSignedIn() && canReadDoc(existing());
       allow create: if isSignedIn() && isValidId(docId) && isValidLaborTracking(incoming()) && incoming().ownerId == request.auth.uid;
       allow update: if isSignedIn() && isValidId(docId) && isValidLaborTracking(incoming()) &&
-        existing().ownerId == request.auth.uid &&
-        incoming().ownerId == existing().ownerId &&
-        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
-        incoming().diff(existing()).affectedKeys().hasOnly([
-          'employeeId', 'executorType', 'projectId', 'date', 'presence',
-          'team', 'selections', 'costStructureSelections'
-        ]);
-      allow delete: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
+        canUpdateOwnedOrLegacy(existing(), incoming(),
+          [
+            'employeeId', 'executorType', 'projectId', 'date', 'presence',
+            'team', 'selections', 'costStructureSelections'
+          ],
+          [
+            'employeeId', 'executorType', 'projectId', 'date', 'presence',
+            'team', 'selections', 'costStructureSelections',
+            'ownerId', 'createdAt'
+          ]
+        );
+      allow delete: if isSignedIn() && isValidId(docId) && canReadDoc(existing());
     }
 
     match /measurements/{docId} {
-      allow get: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
-      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow get: if isSignedIn() && isValidId(docId) && canReadDoc(existing());
+      allow list: if isSignedIn() && canReadDoc(existing());
       allow create: if isSignedIn() && isValidId(docId) && isValidDailyMeasurement(incoming()) && incoming().ownerId == request.auth.uid;
       allow update: if isSignedIn() && isValidId(docId) && isValidDailyMeasurement(incoming()) &&
-        existing().ownerId == request.auth.uid &&
-        incoming().ownerId == existing().ownerId &&
-        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
-        incoming().diff(existing()).affectedKeys().hasOnly([
-          'companyName', 'projectName', 'startDate', 'endDate', 'dueDate',
-          'entries', 'observations', 'status'
-        ]);
-      allow delete: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
+        canUpdateOwnedOrLegacy(existing(), incoming(),
+          [
+            'companyName', 'projectName', 'startDate', 'endDate', 'dueDate',
+            'entries', 'observations', 'status'
+          ],
+          [
+            'companyName', 'projectName', 'startDate', 'endDate', 'dueDate',
+            'entries', 'observations', 'status',
+            'ownerId', 'createdAt'
+          ]
+        );
+      allow delete: if isSignedIn() && isValidId(docId) && canReadDoc(existing());
     }
 
     match /fvs/{docId} {
-      allow get: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
-      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow get: if isSignedIn() && isValidId(docId) && canReadDoc(existing());
+      allow list: if isSignedIn() && canReadDoc(existing());
       allow create: if isSignedIn() && isValidId(docId) && isValidFVS(incoming()) && incoming().ownerId == request.auth.uid;
       allow update: if isSignedIn() && isValidId(docId) && isValidFVS(incoming()) &&
-        existing().ownerId == request.auth.uid &&
-        incoming().ownerId == existing().ownerId &&
-        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
-        incoming().diff(existing()).affectedKeys().hasOnly([
-          'code', 'name', 'isControlled', 'revision', 'instructionFile', 'items'
-        ]);
-      allow delete: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
+        canUpdateOwnedOrLegacy(existing(), incoming(),
+          ['code', 'name', 'isControlled', 'revision', 'instructionFile', 'items'],
+          ['code', 'name', 'isControlled', 'revision', 'instructionFile', 'items', 'ownerId', 'createdAt']
+        );
+      allow delete: if isSignedIn() && isValidId(docId) && canReadDoc(existing());
     }
 
     match /timelogs/{docId} {
-      allow get: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
-      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow get: if isSignedIn() && isValidId(docId) && canReadDoc(existing());
+      allow list: if isSignedIn() && canReadDoc(existing());
       allow create: if isSignedIn() && isValidId(docId) && isValidTimeLog(incoming()) && incoming().ownerId == request.auth.uid;
       allow update: if isSignedIn() && isValidId(docId) && isValidTimeLog(incoming()) &&
-        existing().ownerId == request.auth.uid &&
-        incoming().ownerId == existing().ownerId &&
-        incoming().diff(existing()).affectedKeys().hasOnly([
-          'employeeId', 'employeeName', 'type', 'timestamp', 'location',
-          'capturedPhoto', 'verified', 'confidence'
-        ]);
-      allow delete: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
+        canUpdateOwnedOrLegacy(existing(), incoming(),
+          [
+            'employeeId', 'employeeName', 'type', 'timestamp', 'location',
+            'capturedPhoto', 'verified', 'confidence'
+          ],
+          [
+            'employeeId', 'employeeName', 'type', 'timestamp', 'location',
+            'capturedPhoto', 'verified', 'confidence', 'ownerId'
+          ]
+        );
+      allow delete: if isSignedIn() && isValidId(docId) && canReadDoc(existing());
     }
 
     match /executions/{docId} {
-      allow get: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
-      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow get: if isSignedIn() && isValidId(docId) && canReadDoc(existing());
+      allow list: if isSignedIn() && canReadDoc(existing());
       allow create: if isSignedIn() && isValidId(docId) && isValidServiceExecution(incoming()) && incoming().ownerId == request.auth.uid;
       allow update: if isSignedIn() && isValidId(docId) && isValidServiceExecution(incoming()) &&
-        existing().ownerId == request.auth.uid &&
-        incoming().ownerId == existing().ownerId &&
-        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
-        incoming().diff(existing()).affectedKeys().hasOnly([
-          'projectId', 'servicePath', 'componentPath',
-          'startDatePlanned', 'endDatePlanned', 'startDateReal', 'endDateReal',
-          'status', 'fvsResults', 'fvsPhotos'
-        ]);
-      allow delete: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
+        canUpdateOwnedOrLegacy(existing(), incoming(),
+          [
+            'projectId', 'servicePath', 'componentPath',
+            'startDatePlanned', 'endDatePlanned', 'startDateReal', 'endDateReal',
+            'status', 'fvsResults', 'fvsPhotos'
+          ],
+          [
+            'projectId', 'servicePath', 'componentPath',
+            'startDatePlanned', 'endDatePlanned', 'startDateReal', 'endDateReal',
+            'status', 'fvsResults', 'fvsPhotos', 'ownerId', 'createdAt'
+          ]
+        );
+      allow delete: if isSignedIn() && isValidId(docId) && canReadDoc(existing());
     }
 
     match /weatherlogs/{docId} {
-      allow get: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
-      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow get: if isSignedIn() && isValidId(docId) && canReadDoc(existing());
+      allow list: if isSignedIn() && canReadDoc(existing());
       allow create: if isSignedIn() && isValidId(docId) && isValidWeatherLog(incoming()) && incoming().ownerId == request.auth.uid;
       allow update: if isSignedIn() && isValidId(docId) && isValidWeatherLog(incoming()) &&
-        existing().ownerId == request.auth.uid &&
-        incoming().ownerId == existing().ownerId &&
-        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
-        incoming().diff(existing()).affectedKeys().hasOnly([
-          'projectId', 'date', 'morning', 'afternoon', 'night', 'precipitation'
-        ]);
-      allow delete: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
+        canUpdateOwnedOrLegacy(existing(), incoming(),
+          ['projectId', 'date', 'morning', 'afternoon', 'night', 'precipitation'],
+          ['projectId', 'date', 'morning', 'afternoon', 'night', 'precipitation', 'ownerId', 'createdAt']
+        );
+      allow delete: if isSignedIn() && isValidId(docId) && canReadDoc(existing());
     }
 
     match /secullum_employees/{docId} {
-      allow get: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
-      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow get: if isSignedIn() && isValidId(docId) && canReadDoc(existing());
+      allow list: if isSignedIn() && canReadDoc(existing());
       allow create: if isSignedIn() && isValidId(docId) && isValidSecullumEmployee(incoming()) && incoming().ownerId == request.auth.uid;
       allow update: if isSignedIn() && isValidId(docId) && isValidSecullumEmployee(incoming()) &&
-        existing().ownerId == request.auth.uid &&
-        incoming().ownerId == existing().ownerId &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['data', 'lastImportedAt', 'linkedEmployeeId']);
-      allow delete: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
+        canUpdateOwnedOrLegacy(existing(), incoming(),
+          ['data', 'lastImportedAt', 'linkedEmployeeId'],
+          ['data', 'lastImportedAt', 'linkedEmployeeId', 'ownerId']
+        );
+      allow delete: if isSignedIn() && isValidId(docId) && canReadDoc(existing());
     }
 
     match /workdiaries/{docId} {
-      allow get: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
-      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow get: if isSignedIn() && isValidId(docId) && canReadDoc(existing());
+      allow list: if isSignedIn() && canReadDoc(existing());
       allow create: if isSignedIn() && isValidId(docId) && isValidWorkDiary(incoming()) && incoming().ownerId == request.auth.uid;
       allow update: if isSignedIn() && isValidId(docId) && isValidWorkDiary(incoming()) &&
-        existing().ownerId == request.auth.uid &&
-        incoming().ownerId == existing().ownerId &&
-        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
-        incoming().diff(existing()).affectedKeys().hasOnly([
-          'projectId', 'date', 'startTime', 'endTime',
-          'workedMorningAndAfternoon', 'workedMorning', 'workedAfternoon',
-          'climateMorning', 'climateAfternoon', 'rainAmount',
-          'occurrences', 'occurrencesList', 'signedBy', 'signedAt', 'generalNotes'
-        ]);
-      allow delete: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
+        canUpdateOwnedOrLegacy(existing(), incoming(),
+          [
+            'projectId', 'date', 'startTime', 'endTime',
+            'workedMorningAndAfternoon', 'workedMorning', 'workedAfternoon',
+            'climateMorning', 'climateAfternoon', 'rainAmount',
+            'occurrences', 'occurrencesList', 'signedBy', 'signedAt', 'generalNotes'
+          ],
+          [
+            'projectId', 'date', 'startTime', 'endTime',
+            'workedMorningAndAfternoon', 'workedMorning', 'workedAfternoon',
+            'climateMorning', 'climateAfternoon', 'rainAmount',
+            'occurrences', 'occurrencesList', 'signedBy', 'signedAt', 'generalNotes',
+            'ownerId', 'createdAt'
+          ]
+        );
+      allow delete: if isSignedIn() && isValidId(docId) && canReadDoc(existing());
     }
 
     match /photographicreports/{docId} {
-      allow get: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
-      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow get: if isSignedIn() && isValidId(docId) && canReadDoc(existing());
+      allow list: if isSignedIn() && canReadDoc(existing());
       allow create: if isSignedIn() && isValidId(docId) && isValidPhotographicReport(incoming()) && incoming().ownerId == request.auth.uid;
       allow update: if isSignedIn() && isValidId(docId) && isValidPhotographicReport(incoming()) &&
-        existing().ownerId == request.auth.uid &&
-        incoming().ownerId == existing().ownerId &&
-        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
-        incoming().diff(existing()).affectedKeys().hasOnly([
-          'projectId', 'date', 'capturedAt', 'photoBase64', 'location',
-          'componentPath', 'componentName', 'executorType', 'executorId', 'executorName',
-          'servicePath', 'serviceName', 'observation', 'createdBy', 'createdByUid'
-        ]);
-      allow delete: if isSignedIn() && isValidId(docId) && existing().ownerId == request.auth.uid;
+        canUpdateOwnedOrLegacy(existing(), incoming(),
+          [
+            'projectId', 'date', 'capturedAt', 'photoBase64', 'location',
+            'componentPath', 'componentName', 'executorType', 'executorId', 'executorName',
+            'servicePath', 'serviceName', 'observation', 'createdBy', 'createdByUid'
+          ],
+          [
+            'projectId', 'date', 'capturedAt', 'photoBase64', 'location',
+            'componentPath', 'componentName', 'executorType', 'executorId', 'executorName',
+            'servicePath', 'serviceName', 'observation', 'createdBy', 'createdByUid',
+            'ownerId', 'createdAt'
+          ]
+        );
+      allow delete: if isSignedIn() && isValidId(docId) && canReadDoc(existing());
     }
   }
 }

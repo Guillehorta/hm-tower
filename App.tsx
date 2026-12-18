@@ -21,6 +21,7 @@ import { WorkDiaryReport } from './components/WorkDiaryReport';
 import { PhotographicReportView } from './components/PhotographicReport';
 import { weatherService } from './services/weatherService';
 import { secullumService, SecullumPageMeta } from './services/secullumService';
+import { parseLocalDateStr, toLocalDateStr } from './utils/secullumMapper';
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import { auth, db, firebaseConfig } from './src/firebase';
 import axios from 'axios';
@@ -150,9 +151,10 @@ const App: React.FC = () => {
   const [editingJobFunctionId, setEditingJobFunctionId] = useState<string | null>(null);
   const [newJobFunctionName, setNewJobFunctionName] = useState('');
 
-  // Report filters
-  const [reportStartDate, setReportStartDate] = useState(new Date().toISOString().split('T')[0]);
-  const [reportEndDate, setReportEndDate] = useState(new Date().toISOString().split('T')[0]);
+  // Report filters & Point selected date (local calendar dates)
+  const [pointSelectedDate, setPointSelectedDate] = useState(() => toLocalDateStr(new Date()));
+  const [reportStartDate, setReportStartDate] = useState(() => toLocalDateStr(new Date()));
+  const [reportEndDate, setReportEndDate] = useState(() => toLocalDateStr(new Date()));
   const [selectedCompanies, setSelectedCompanies] = useState<string[]>([]);
   const [selectedProjects, setSelectedProjects] = useState<string[]>([]);
 
@@ -195,6 +197,8 @@ const App: React.FC = () => {
           } else {
             console.warn(`Acesso negado para o e-mail: ${firebaseUser.email}. Usuário não cadastrado na coleção 'users'.`);
             await signOut(auth);
+            storageService.setAdminMode(false);
+            secullumService.setAdminMode(false);
             setCurrentUser(null);
             storageService.setCurrentUser(null);
             setView('login');
@@ -203,10 +207,22 @@ const App: React.FC = () => {
           }
         }
 
+        const isAdminUser = user.role === UserRole.ADMIN;
+        storageService.setAdminMode(isAdminUser);
+        secullumService.setAdminMode(isAdminUser);
         setCurrentUser(user);
         storageService.setCurrentUser(user);
+        if (isAdminUser) {
+          storageService.claimLegacyDocuments().then((count) => {
+            if (count > 0) {
+              console.log(`Restored ownership metadata on ${count} legacy Firestore records.`);
+            }
+          });
+        }
         if (view === 'login' || view === 'register') setView('dashboard');
       } else {
+        storageService.setAdminMode(false);
+        secullumService.setAdminMode(false);
         setCurrentUser(null);
         storageService.setCurrentUser(null);
         setView('login');
@@ -276,7 +292,7 @@ const App: React.FC = () => {
         'admin'
       ].includes(view)
   );
-  const needsJobFunctions = Boolean(currentUser && ['functions', 'employees', 'work_diary'].includes(view));
+  const needsJobFunctions = Boolean(currentUser && ['functions', 'employees', 'work_diary', 'register'].includes(view));
   const needsFvs = Boolean(currentUser && ['dashboard', 'projects', 'planning', 'quality'].includes(view));
   const needsSuppliers = Boolean(
     currentUser && ['suppliers', 'labor_tracking', 'measurements', 'planning', 'photographic_report'].includes(view)
@@ -294,7 +310,7 @@ const App: React.FC = () => {
   const needsWeather = Boolean(currentUser && ['dashboard', 'weather', 'work_diary'].includes(view));
   const needsWorkDiaries = Boolean(currentUser && view === 'work_diary');
   const needsPhotoReports = Boolean(currentUser && ['photographic_report', 'work_diary'].includes(view));
-  const needsSecullum = Boolean(currentUser && view === 'employees');
+  const needsSecullum = Boolean(currentUser && ['employees', 'register'].includes(view));
   const needsUsers = Boolean(currentUser && ['users', 'projects', 'measurements'].includes(view));
 
   // Core workspace collections (always needed for navigation/filtering once signed in)
@@ -311,7 +327,7 @@ const App: React.FC = () => {
   useEffect(() => {
     if (!currentUser || !needsEmployees) return;
     setExtraEmployees([]);
-    return storageService.subscribeEmployees(setEmployees, 200, setEmployeesMeta);
+    return storageService.subscribeEmployees(setEmployees, 500, setEmployeesMeta);
   }, [currentUser, needsEmployees]);
 
   useEffect(() => {
@@ -358,8 +374,39 @@ const App: React.FC = () => {
   useEffect(() => {
     if (!currentUser || !needsLogs) return;
     setExtraLogs([]);
-    return storageService.subscribeLogs(setLogs, 100, setLogsMeta);
-  }, [currentUser, needsLogs]);
+
+    if (view === 'dashboard') {
+      const now = new Date();
+      const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 31, 0, 0, 0, 0);
+      const end = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
+      setLogsMeta({ hasMore: false, lastDoc: null });
+      return storageService.subscribeLogsByDateRange(start.getTime(), end.getTime(), setLogs, 3500);
+    }
+
+    if (view === 'register') {
+      const startMs = parseLocalDateStr(pointSelectedDate, 0, 0, 0, 0).getTime();
+      const endMs = parseLocalDateStr(pointSelectedDate, 23, 59, 59, 999).getTime();
+      setLogsMeta({ hasMore: false, lastDoc: null });
+      return storageService.subscribeLogsByDateRange(startMs, endMs, setLogs, 1500);
+    }
+
+    if (view === 'daily_report') {
+      const todayStr = toLocalDateStr(new Date());
+      const startMs = parseLocalDateStr(todayStr, 0, 0, 0, 0).getTime();
+      const endMs = parseLocalDateStr(todayStr, 23, 59, 59, 999).getTime();
+      setLogsMeta({ hasMore: false, lastDoc: null });
+      return storageService.subscribeLogsByDateRange(startMs, endMs, setLogs, 1500);
+    }
+
+    if (view === 'period_report') {
+      const startMs = parseLocalDateStr(reportStartDate, 0, 0, 0, 0).getTime();
+      const endMs = parseLocalDateStr(reportEndDate, 23, 59, 59, 999).getTime();
+      setLogsMeta({ hasMore: false, lastDoc: null });
+      return storageService.subscribeLogsByDateRange(startMs, endMs, setLogs, 5000);
+    }
+
+    return storageService.subscribeLogs(setLogs, 200, setLogsMeta);
+  }, [currentUser, needsLogs, view, pointSelectedDate, reportStartDate, reportEndDate]);
 
   useEffect(() => {
     if (!currentUser || !needsWeather) return;
@@ -382,7 +429,7 @@ const App: React.FC = () => {
   useEffect(() => {
     if (!currentUser || !needsSecullum) return;
     setExtraSecullum([]);
-    return secullumService.subscribeSecullumEmployees(setSecullumEmployees, 100, setSecullumMeta);
+    return secullumService.subscribeSecullumEmployees(setSecullumEmployees, 500, setSecullumMeta);
   }, [currentUser, needsSecullum]);
 
   useEffect(() => {
@@ -468,7 +515,7 @@ const App: React.FC = () => {
     if (!employeesMeta.hasMore || !employeesMeta.lastDoc || loadingMoreKey) return;
     setLoadingMoreKey('employees');
     try {
-      const res = await storageService.loadMoreEmployees(employeesMeta.lastDoc, 100);
+      const res = await storageService.loadMoreEmployees(employeesMeta.lastDoc, 200);
       setExtraEmployees(prev => mergeById(prev, res.items));
       setEmployeesMeta({ hasMore: res.hasMore, lastDoc: res.lastDoc });
     } finally {
@@ -476,9 +523,21 @@ const App: React.FC = () => {
     }
   };
 
+  const handleLoadMoreSecullum = async () => {
+    if (!secullumMeta.hasMore || !secullumMeta.lastDoc || loadingMoreKey) return;
+    setLoadingMoreKey('secullum');
+    try {
+      const res = await secullumService.loadMoreSecullumEmployees(secullumMeta.lastDoc, 200);
+      setExtraSecullum(prev => mergeById(prev, res.items));
+      setSecullumMeta({ hasMore: res.hasMore, lastDoc: res.lastDoc });
+    } finally {
+      setLoadingMoreKey(null);
+    }
+  };
+
   // Automated consolidation & deduplication of existing employees with the same CPF (batched)
   useEffect(() => {
-    if (!allEmployees || allEmployees.length === 0) return;
+    if (!currentUser || currentUser.role !== UserRole.ADMIN || !allEmployees || allEmployees.length === 0) return;
 
     const cpfGroups: { [cpf: string]: Employee[] } = {};
     allEmployees.forEach(emp => {
@@ -554,6 +613,9 @@ const App: React.FC = () => {
         idsToDelete.push(sec.id);
       });
 
+      if (!primary.createdAt) {
+        primary.createdAt = Date.now();
+      }
       toSave.push(primary);
     }
 
@@ -562,7 +624,7 @@ const App: React.FC = () => {
         console.error("[Deduplication] Error cleaning up duplicates:", err);
       });
     }
-  }, [allEmployees]);
+  }, [allEmployees, currentUser]);
 
   // Automated cleanup of invalid ServiceExecutions (apontamentos)
   useEffect(() => {
@@ -828,6 +890,8 @@ const App: React.FC = () => {
   const handleLogout = async () => {
     try {
       await signOut(auth);
+      storageService.setAdminMode(false);
+      secullumService.setAdminMode(false);
       setCurrentUser(null);
       storageService.setCurrentUser(null);
       setExtraLogs([]);
@@ -1034,7 +1098,7 @@ const App: React.FC = () => {
   };
 
   const handleSaveEmployees = (employees: Employee[]) => {
-    storageService.saveEmployees(employees);
+    return storageService.saveEmployees(employees);
   };
 
   const handleDeleteEmployee = (id: string) => {
@@ -1906,9 +1970,16 @@ const App: React.FC = () => {
               logs={allLogs}
               projects={projects}
               companies={companies}
+              jobFunctions={jobFunctions}
+              secullumEmployees={allSecullumEmployees}
+              selectedDate={pointSelectedDate}
+              onDateChange={setPointSelectedDate}
               onRegisterPoint={handlePointRegistration}
               onImportLogs={handleImportLogs}
               onDeleteLogs={handleDeleteLogs}
+              onSaveEmployees={handleSaveEmployees}
+              onSaveJobFunction={(jf) => storageService.saveJobFunction(jf)}
+              onFeedback={handleFeedback}
               isProcessing={isProcessing}
               hasMoreLogs={logsMeta.hasMore}
               isLoadingMoreLogs={loadingMoreKey === 'logs'}
@@ -3005,13 +3076,24 @@ const App: React.FC = () => {
 
                 {/* Grouping Logic */}
                 {(() => {
-                  const today = new Date().toDateString();
+                  const todayStr = toLocalDateStr(new Date());
+                  const matchesAllowedProject = (empProjects: string[] | undefined, allowedNames: string[] | undefined) => {
+                    if (!allowedNames || allowedNames.length === 0) return true;
+                    return (empProjects || []).some(pRef => {
+                      if (allowedNames.includes(pRef)) return true;
+                      const projObj = projects.find(pr => pr.id === pRef || pr.name === pRef);
+                      return projObj ? allowedNames.includes(projObj.name) || allowedNames.includes(projObj.id) : false;
+                    });
+                  };
+                  const resolveProjName = (pRef: string) =>
+                    projects.find(pr => pr.id === pRef || pr.name === pRef)?.name || pRef;
+
                   const todayLogs = allLogs.filter(l => {
-                    const isToday = new Date(l.timestamp).toDateString() === today;
+                    const isToday = toLocalDateStr(new Date(l.timestamp)) === todayStr;
                     if (!isToday) return false;
                     if (!currentUser || currentUser.role === UserRole.ADMIN) return true;
                     const emp = allEmployees.find(e => e.id === l.employeeId);
-                    return emp && currentUser.companies?.includes(emp.company) && emp.projects?.some(p => currentUser.projects?.includes(p));
+                    return emp && currentUser.companies?.includes(emp.company) && matchesAllowedProject(emp.projects, currentUser.projects);
                   });
                   
                   // Group by project
@@ -3020,11 +3102,11 @@ const App: React.FC = () => {
                   allEmployees.filter(emp => 
                     !currentUser || 
                     currentUser.role === UserRole.ADMIN || 
-                    (currentUser.companies?.includes(emp.company) && emp.projects?.some(p => currentUser.projects?.includes(p)))
+                    (currentUser.companies?.includes(emp.company) && matchesAllowedProject(emp.projects, currentUser.projects))
                   ).forEach(emp => {
                     const empLogs = todayLogs.filter(l => l.employeeId === emp.id).sort((a, b) => a.timestamp - b.timestamp);
                     if (empLogs.length > 0) {
-                      const projs = emp.projects?.length > 0 ? emp.projects : ['Sem Obra'];
+                      const projs = emp.projects?.length > 0 ? emp.projects.map(resolveProjName) : ['Sem Obra'];
                       projs.forEach(projName => {
                         if (!projectGroups[projName]) projectGroups[projName] = [];
                         projectGroups[projName].push({
@@ -3188,10 +3270,21 @@ const App: React.FC = () => {
                     return logDate >= start && logDate <= end;
                   });
 
+                  const matchesProjectFilter = (empProjects: string[] | undefined, filterList: string[] | undefined) => {
+                    if (!filterList || filterList.length === 0) return true;
+                    return (empProjects || []).some(pRef => {
+                      if (filterList.includes(pRef)) return true;
+                      const projObj = projects.find(pr => pr.id === pRef || pr.name === pRef);
+                      return projObj ? filterList.includes(projObj.name) || filterList.includes(projObj.id) : false;
+                    });
+                  };
+                  const resolveProjName = (pRef: string) =>
+                    projects.find(pr => pr.id === pRef || pr.name === pRef)?.name || pRef;
+
                   const filteredEmployees = allEmployees.filter(emp => {
                     const companyMatch = selectedCompanies.length === 0 || selectedCompanies.includes(emp.company);
-                    const projectMatch = selectedProjects.length === 0 || emp.projects?.some(p => selectedProjects.includes(p));
-                    const accessMatch = !currentUser || currentUser.role === UserRole.ADMIN || (currentUser.companies?.includes(emp.company) && emp.projects?.some(p => currentUser.projects?.includes(p)));
+                    const projectMatch = selectedProjects.length === 0 || matchesProjectFilter(emp.projects, selectedProjects);
+                    const accessMatch = !currentUser || currentUser.role === UserRole.ADMIN || (currentUser.companies?.includes(emp.company) && matchesProjectFilter(emp.projects, currentUser.projects));
                     return companyMatch && projectMatch && accessMatch;
                   });
 
@@ -3234,7 +3327,7 @@ const App: React.FC = () => {
                       });
 
                       if (Object.keys(days).length > 0) {
-                        const projs = emp.projects?.length > 0 ? emp.projects : ['Sem Obra'];
+                        const projs = emp.projects?.length > 0 ? emp.projects.map(resolveProjName) : ['Sem Obra'];
                         projs.forEach(projName => {
                           if (!projectGroups[projName]) projectGroups[projName] = [];
                           projectGroups[projName].push({
@@ -3632,6 +3725,9 @@ const App: React.FC = () => {
                 onDeleteEmployee={handleDeleteEmployee}
                 onSaveJobFunction={(jf) => storageService.saveJobFunction(jf)}
                 onFeedback={handleFeedback}
+                hasMoreSecullum={secullumMeta.hasMore}
+                isLoadingMoreSecullum={loadingMoreKey === 'secullum'}
+                onLoadMoreSecullum={handleLoadMoreSecullum}
               />
               {employeesMeta.hasMore && (
                 <div className="mt-6 flex justify-center">

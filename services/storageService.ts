@@ -147,6 +147,20 @@ function getCurrentUid(): string | null {
   return auth.currentUser?.uid || null;
 }
 
+let explicitAdminMode: boolean | null = null;
+
+function isBootstrapVerifiedAdmin(): boolean {
+  const user = auth.currentUser;
+  return Boolean(user && user.email === 'guillehorta81@gmail.com' && user.emailVerified);
+}
+
+function isEffectiveAdmin(): boolean {
+  if (explicitAdminMode !== null) {
+    return explicitAdminMode || isBootstrapVerifiedAdmin();
+  }
+  return isBootstrapVerifiedAdmin();
+}
+
 function getCacheKey(key: string): string {
   const uid = getCurrentUid() || 'anon';
   return `fs_cache_${uid}_${key}`;
@@ -160,7 +174,7 @@ function withOwner<T extends Record<string, any>>(data: T, collectionKey?: strin
     const existing = getLocalCollection(collectionKey).find(item => item.id === data.id);
     if (existing) {
       if (typeof existing.createdAt === 'number') existingCreatedAt = existing.createdAt;
-      if (typeof existing.ownerId === 'string') existingOwnerId = existing.ownerId;
+      if (typeof existing.ownerId === 'string' && existing.ownerId.length > 0) existingOwnerId = existing.ownerId;
     }
   }
   return {
@@ -168,6 +182,123 @@ function withOwner<T extends Record<string, any>>(data: T, collectionKey?: strin
     ...(existingCreatedAt !== undefined ? { createdAt: existingCreatedAt } : {}),
     ...(uid ? { ownerId: existingOwnerId || data.ownerId || uid } : {})
   };
+}
+
+function extractSafeString(val: unknown, maxLen: number): string | undefined {
+  if (val === undefined || val === null) return undefined;
+  if (typeof val === 'object') {
+    const obj = val as Record<string, any>;
+    const extracted = obj.Descricao ?? obj.Nome ?? obj.name ?? '';
+    if (!extracted) return undefined;
+    return String(extracted).trim().slice(0, maxLen);
+  }
+  return String(val).trim().slice(0, maxLen);
+}
+
+function sanitizeEmployeeForFirestore(emp: Employee, collectionKey: string): Employee & { ownerId?: string } {
+  const owned = withOwner(emp as any, collectionKey);
+  const uid = getCurrentUid();
+  const out: Record<string, any> = {
+    id: String(owned.id || '').trim().slice(0, 128),
+    name: (extractSafeString(owned.name, 200) || 'SEM NOME').toUpperCase(),
+    cpf: extractSafeString(owned.cpf, 30) || '',
+    status: owned.status === 'Inativo' ? 'Inativo' : 'Ativo',
+    createdAt:
+      typeof owned.createdAt === 'number' && Number.isFinite(owned.createdAt)
+        ? owned.createdAt
+        : Date.now()
+  };
+
+  if (typeof owned.ownerId === 'string' && owned.ownerId.length > 0 && owned.ownerId.length <= 128) {
+    out.ownerId = owned.ownerId;
+  } else if (uid) {
+    out.ownerId = uid;
+  }
+
+  const stringLimits: Record<string, number> = {
+    role: 120,
+    jobFunction: 120,
+    department: 120,
+    company: 200,
+    admissionDate: 32,
+    birthDate: 32,
+    photoBase64: 1048576,
+    pixKey: 200,
+    phone: 40,
+    email: 254,
+    address: 300,
+    neighborhood: 120,
+    city: 120,
+    zipCode: 20,
+    state: 30,
+    cbo: 30,
+    entryTime: 16,
+    exitTime: 16,
+    education: 120
+  };
+  for (const [field, maxLen] of Object.entries(stringLimits)) {
+    const val = extractSafeString(owned[field], maxLen);
+    if (val !== undefined) out[field] = val;
+  }
+
+  if (Array.isArray(owned.projects)) {
+    out.projects = owned.projects
+      .filter((p: any) => typeof p === 'string' && p.length > 0)
+      .slice(0, 200);
+  }
+
+  if (owned.regime === 'CLT' || owned.regime === 'Diarista' || owned.regime === 'Empreiteiro') {
+    out.regime = owned.regime;
+  }
+  if (
+    owned.pixType === 'CPF' ||
+    owned.pixType === 'CNPJ' ||
+    owned.pixType === 'Telefone' ||
+    owned.pixType === 'Email'
+  ) {
+    out.pixType = owned.pixType;
+  }
+  if (owned.experiencePeriod === '30+60' || owned.experiencePeriod === '45+45') {
+    out.experiencePeriod = owned.experiencePeriod;
+  }
+
+  for (const numField of ['dailyRate', 'salary', 'weeklyHours']) {
+    const raw = owned[numField];
+    if (raw === undefined || raw === null || raw === '') continue;
+    const num = typeof raw === 'number' ? raw : Number(raw);
+    if (Number.isFinite(num)) out[numField] = num;
+  }
+
+  for (const boolField of [
+    'unionContribution',
+    'clockIn',
+    'advancePayment',
+    'needsVT',
+    'vtTermFilled'
+  ]) {
+    if (typeof owned[boolField] === 'boolean') out[boolField] = owned[boolField];
+  }
+
+  for (const mapField of ['benefits', 'documents', 'uniforms']) {
+    if (owned[mapField] && typeof owned[mapField] === 'object' && !Array.isArray(owned[mapField])) {
+      out[mapField] = sanitizeForFirestore(owned[mapField]);
+    }
+  }
+
+  return out as Employee & { ownerId?: string };
+}
+
+function sortItemsByField<T>(items: T[], orderField: string, orderDirection: 'asc' | 'desc'): T[] {
+  const dir = orderDirection === 'desc' ? -1 : 1;
+  return [...items].sort((a: any, b: any) => {
+    const av = a?.[orderField];
+    const bv = b?.[orderField];
+    if (av === bv) return 0;
+    if (av === undefined || av === null) return 1;
+    if (bv === undefined || bv === null) return -1;
+    if (typeof av === 'number' && typeof bv === 'number') return (av - bv) * dir;
+    return String(av).localeCompare(String(bv)) * dir;
+  });
 }
 
 // In-Memory set of fallback observer clients
@@ -267,18 +398,24 @@ function subscribeOwnerCollection<T>(
     return () => {};
   }
 
+  const adminView = isEffectiveAdmin();
   let unsub = () => {};
   try {
-    const q = query(
-      collection(db, collectionKey),
-      where('ownerId', '==', uid),
-      orderBy(orderField, orderDirection),
-      limit(pageSize)
-    );
+    // Verified admins query without ownerId/orderBy filters so legacy docs missing
+    // ownerId or orderField are never silently excluded by Firestore.
+    const q = adminView
+      ? query(collection(db, collectionKey), limit(pageSize))
+      : query(
+          collection(db, collectionKey),
+          where('ownerId', '==', uid),
+          orderBy(orderField, orderDirection),
+          limit(pageSize)
+        );
     unsub = onSnapshot(
       q,
       snapshot => {
-        const data = snapshot.docs.map(d => d.data() as T);
+        const raw = snapshot.docs.map(d => d.data() as T);
+        const data = adminView ? sortItemsByField(raw, orderField, orderDirection) : raw;
         saveLocalCollection(collectionKey, data, false);
         onPageMeta?.({
           hasMore: snapshot.docs.length === pageSize,
@@ -315,16 +452,20 @@ async function loadMoreOwnerCollection<T>(
     return { items: [], hasMore: false, lastDoc: null };
   }
 
+  const adminView = isEffectiveAdmin();
   try {
-    const q = query(
-      collection(db, collectionKey),
-      where('ownerId', '==', uid),
-      orderBy(orderField, orderDirection),
-      startAfter(lastDoc),
-      limit(pageSize)
-    );
+    const q = adminView
+      ? query(collection(db, collectionKey), startAfter(lastDoc), limit(pageSize))
+      : query(
+          collection(db, collectionKey),
+          where('ownerId', '==', uid),
+          orderBy(orderField, orderDirection),
+          startAfter(lastDoc),
+          limit(pageSize)
+        );
     const snap = await getDocs(q);
-    const items = snap.docs.map(d => d.data() as T);
+    const raw = snap.docs.map(d => d.data() as T);
+    const items = adminView ? sortItemsByField(raw, orderField, orderDirection) : raw;
     return {
       items,
       hasMore: snap.docs.length === pageSize,
@@ -344,15 +485,19 @@ async function getOwnerCollection<T>(
 ): Promise<T[]> {
   const uid = getCurrentUid();
   if (!uid) return [];
+  const adminView = isEffectiveAdmin();
   try {
-    const q = query(
-      collection(db, collectionKey),
-      where('ownerId', '==', uid),
-      orderBy(orderField, orderDirection),
-      limit(maxItems)
-    );
+    const q = adminView
+      ? query(collection(db, collectionKey), limit(maxItems))
+      : query(
+          collection(db, collectionKey),
+          where('ownerId', '==', uid),
+          orderBy(orderField, orderDirection),
+          limit(maxItems)
+        );
     const snap = await getDocs(q);
-    const data = snap.docs.map(d => d.data() as T);
+    const raw = snap.docs.map(d => d.data() as T);
+    const data = adminView ? sortItemsByField(raw, orderField, orderDirection) : raw;
     saveLocalCollection(collectionKey, data, false);
     return data;
   } catch (err) {
@@ -397,6 +542,9 @@ interface StorageService {
   subscribeJobFunctions: (cb: (data: JobFunction[]) => void, pageSize?: number, onPageMeta?: (meta: PaginationMeta) => void) => () => void;
   subscribeLaborTrackings: (cb: (data: LaborTracking[]) => void, pageSize?: number, onPageMeta?: (meta: PaginationMeta) => void) => () => void;
   subscribeLogs: (cb: (data: TimeLog[]) => void, pageSize?: number, onPageMeta?: (meta: PaginationMeta) => void) => () => void;
+  subscribeLogsByDateRange: (startMs: number, endMs: number, cb: (data: TimeLog[]) => void, maxItems?: number) => () => void;
+  getLogsByDateRange: (startMs: number, endMs: number, maxItems?: number) => Promise<TimeLog[]>;
+  syncBatchLogs: (toSave: TimeLog[], idsToDelete: string[]) => Promise<void>;
   subscribeWeatherLogs: (cb: (data: WeatherLog[]) => void, pageSize?: number, onPageMeta?: (meta: PaginationMeta) => void) => () => void;
   subscribeWorkDiaries: (cb: (data: WorkDiary[]) => void, pageSize?: number, onPageMeta?: (meta: PaginationMeta) => void) => () => void;
   subscribePhotographicReports: (cb: (data: PhotographicReport[]) => void, pageSize?: number, onPageMeta?: (meta: PaginationMeta) => void) => () => void;
@@ -466,10 +614,98 @@ interface StorageService {
   deleteWorkDiary: (id: string) => Promise<void>;
   savePhotographicReport: (report: PhotographicReport) => Promise<void>;
   deletePhotographicReport: (id: string) => Promise<void>;
+  setAdminMode: (isAdmin: boolean) => void;
+  claimLegacyDocuments: () => Promise<number>;
 }
 
 export const storageService: StorageService = {
-  // Sync Listeners (All auth-gated, owner-scoped, ordered, and bounded)
+  setAdminMode: (isAdmin: boolean) => {
+    explicitAdminMode = isAdmin;
+  },
+
+  claimLegacyDocuments: async (): Promise<number> => {
+    const uid = getCurrentUid();
+    if (!uid || !isEffectiveAdmin()) return 0;
+
+    const flagKey = `legacy_owner_claimed_${uid}_v1`;
+    if (localStorage.getItem(flagKey) === 'done') return 0;
+
+    const collectionsWithCreatedAt = [
+      KEYS.COMPANIES,
+      KEYS.PROJECTS,
+      KEYS.SUPPLIERS,
+      KEYS.JOB_FUNCTIONS,
+      KEYS.FVS,
+      KEYS.CONTRACTS,
+      KEYS.CONTRACT_MEASUREMENTS,
+      KEYS.EMPLOYEES,
+      KEYS.LABOR_TRACKING,
+      KEYS.MEASUREMENTS,
+      KEYS.SERVICE_EXECUTIONS,
+      KEYS.WEATHER_LOGS,
+      KEYS.WORK_DIARIES,
+      KEYS.PHOTOGRAPHIC_REPORTS
+    ];
+    const collectionsWithoutCreatedAt = [KEYS.LOGS, 'secullum_employees'];
+
+    let totalUpdated = 0;
+    let hadError = false;
+    let hadTruncatedScan = false;
+    const now = Date.now();
+
+    const scanAndClaim = async (colName: string, ensureCreatedAt: boolean) => {
+      try {
+        const snap = await getDocs(query(collection(db, colName), limit(500)));
+        if (snap.docs.length === 500) {
+          hadTruncatedScan = true;
+        }
+        const ops: BatchOp[] = [];
+        for (const d of snap.docs) {
+          const data = d.data() || {};
+          const missingOwner =
+            !('ownerId' in data) || typeof data.ownerId !== 'string' || data.ownerId.length === 0;
+          if (!missingOwner) continue;
+          const patch: Record<string, any> = { ownerId: uid };
+          if (ensureCreatedAt && typeof data.createdAt !== 'number') {
+            patch.createdAt = now;
+          }
+          ops.push({ type: 'update', col: colName, id: d.id, data: patch });
+        }
+        if (ops.length > 0) {
+          for (const op of ops) {
+            try {
+              await updateDoc(doc(db, op.col, op.id), sanitizeForFirestore((op as any).data));
+              totalUpdated++;
+            } catch (docErr) {
+              // Skip individual legacy docs with extra/invalid legacy fields without blocking others
+              console.warn(`Could not backfill ownerId on ${op.col}/${op.id}:`, docErr);
+              hadError = true;
+            }
+          }
+        }
+      } catch (err) {
+        console.warn(`Legacy ownership scan failed for ${colName}:`, err);
+        hadError = true;
+      }
+    };
+
+    for (const colName of collectionsWithCreatedAt) {
+      await scanAndClaim(colName, true);
+    }
+    for (const colName of collectionsWithoutCreatedAt) {
+      await scanAndClaim(colName, false);
+    }
+
+    if (!hadError && !hadTruncatedScan) {
+      try {
+        localStorage.setItem(flagKey, 'done');
+      } catch (_) {}
+    }
+
+    return totalUpdated;
+  },
+
+  // Sync Listeners (All auth-gated, owner-scoped for regular users, full recovery for verified admins)
   subscribeFVS: (callback, pageSize = 100, onPageMeta) =>
     subscribeOwnerCollection<FVS>(KEYS.FVS, 'createdAt', 'desc', pageSize, callback, onPageMeta),
 
@@ -500,8 +736,90 @@ export const storageService: StorageService = {
   subscribeLaborTrackings: (callback, pageSize = 100, onPageMeta) =>
     subscribeOwnerCollection<LaborTracking>(KEYS.LABOR_TRACKING, 'date', 'desc', pageSize, callback, onPageMeta),
 
-  subscribeLogs: (callback, pageSize = 100, onPageMeta) =>
+  subscribeLogs: (callback, pageSize = 200, onPageMeta) =>
     subscribeOwnerCollection<TimeLog>(KEYS.LOGS, 'timestamp', 'desc', pageSize, callback, onPageMeta),
+
+  subscribeLogsByDateRange: (startMs, endMs, callback, maxItems = 2500) => {
+    const uid = getCurrentUid();
+    if (!uid) {
+      callback([]);
+      return () => {};
+    }
+    const adminView = isEffectiveAdmin();
+    let unsub = () => {};
+    try {
+      const q = adminView
+        ? query(
+            collection(db, KEYS.LOGS),
+            where('timestamp', '>=', startMs),
+            where('timestamp', '<=', endMs),
+            orderBy('timestamp', 'desc'),
+            limit(maxItems)
+          )
+        : query(
+            collection(db, KEYS.LOGS),
+            where('ownerId', '==', uid),
+            where('timestamp', '>=', startMs),
+            where('timestamp', '<=', endMs),
+            orderBy('timestamp', 'desc'),
+            limit(maxItems)
+          );
+      unsub = onSnapshot(
+        q,
+        snapshot => {
+          const data = snapshot.docs.map(d => d.data() as TimeLog);
+          callback(data);
+        },
+        err => {
+          handleFirestoreError(err, OperationType.LIST, KEYS.LOGS);
+          const local = getLocalCollection(KEYS.LOGS).filter(
+            (l: TimeLog) => l.timestamp >= startMs && l.timestamp <= endMs
+          );
+          callback(local);
+        }
+      );
+    } catch (err) {
+      console.warn('Failed subscribeLogsByDateRange setup:', err);
+      const local = getLocalCollection(KEYS.LOGS).filter(
+        (l: TimeLog) => l.timestamp >= startMs && l.timestamp <= endMs
+      );
+      callback(local);
+    }
+    return () => {
+      unsub();
+    };
+  },
+
+  getLogsByDateRange: async (startMs, endMs, maxItems = 5000) => {
+    const uid = getCurrentUid();
+    if (!uid) return [];
+    const adminView = isEffectiveAdmin();
+    try {
+      const q = adminView
+        ? query(
+            collection(db, KEYS.LOGS),
+            where('timestamp', '>=', startMs),
+            where('timestamp', '<=', endMs),
+            orderBy('timestamp', 'desc'),
+            limit(maxItems)
+          )
+        : query(
+            collection(db, KEYS.LOGS),
+            where('ownerId', '==', uid),
+            where('timestamp', '>=', startMs),
+            where('timestamp', '<=', endMs),
+            orderBy('timestamp', 'desc'),
+            limit(maxItems)
+          );
+      const snap = await getDocs(q);
+      return snap.docs.map(d => d.data() as TimeLog);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, KEYS.LOGS);
+      return getLocalCollection(KEYS.LOGS).filter(
+        (l: TimeLog) => l.timestamp >= startMs && l.timestamp <= endMs
+      );
+    }
+  },
 
   subscribeWeatherLogs: (callback, pageSize = 90, onPageMeta) =>
     subscribeOwnerCollection<WeatherLog>(KEYS.WEATHER_LOGS, 'date', 'desc', pageSize, callback, onPageMeta),
@@ -1000,7 +1318,7 @@ export const storageService: StorageService = {
 
   saveEmployee: async (employee: Employee) => {
     const key = KEYS.EMPLOYEES;
-    const owned = withOwner(employee, key);
+    const owned = sanitizeEmployeeForFirestore(employee, key);
     const current = getLocalCollection(key);
     const index = current.findIndex(e => e.id === owned.id);
     if (index >= 0) {
@@ -1019,7 +1337,7 @@ export const storageService: StorageService = {
 
   saveEmployees: async (employees: Employee[]) => {
     const key = KEYS.EMPLOYEES;
-    const ownedList = employees.map(emp => withOwner(emp, key));
+    const ownedList = employees.map(emp => sanitizeEmployeeForFirestore(emp, key));
     const current = getLocalCollection(key);
     ownedList.forEach(emp => {
       const idx = current.findIndex(x => x.id === emp.id);
@@ -1027,18 +1345,26 @@ export const storageService: StorageService = {
     });
     saveLocalCollection(key, current);
 
+    const ops: BatchOp[] = ownedList.map(emp => ({ type: 'set', col: key, id: emp.id, data: emp }));
     try {
-      await commitBatchedOps(
-        ownedList.map(emp => ({ type: 'set', col: key, id: emp.id, data: emp }))
-      );
+      await commitBatchedOps(ops);
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, key);
+      // Fallback per-document so a single malformed legacy record cannot block all valid employees
+      for (const op of ops) {
+        try {
+          if (op.type === 'set') {
+            await setDoc(doc(db, op.col, op.id), sanitizeForFirestore(op.data));
+          }
+        } catch (docErr) {
+          handleFirestoreError(docErr, OperationType.WRITE, `${op.col}/${op.id}`);
+        }
+      }
     }
   },
 
   batchSaveAndDeleteEmployees: async (toSave: Employee[], idsToDelete: string[]) => {
     const key = KEYS.EMPLOYEES;
-    const ownedSave = toSave.map(emp => withOwner(emp, key));
+    const ownedSave = toSave.map(emp => sanitizeEmployeeForFirestore(emp, key));
     let current = getLocalCollection(key).filter(e => !idsToDelete.includes(e.id));
     ownedSave.forEach(emp => {
       const idx = current.findIndex(x => x.id === emp.id);
@@ -1046,14 +1372,29 @@ export const storageService: StorageService = {
     });
     saveLocalCollection(key, current);
 
+    const ops: BatchOp[] = [
+      ...ownedSave.map(emp => ({ type: 'set' as const, col: key, id: emp.id, data: emp })),
+      ...idsToDelete.map(id => ({ type: 'delete' as const, col: key, id }))
+    ];
     try {
-      const ops: BatchOp[] = [
-        ...ownedSave.map(emp => ({ type: 'set' as const, col: key, id: emp.id, data: emp })),
-        ...idsToDelete.map(id => ({ type: 'delete' as const, col: key, id }))
-      ];
       await commitBatchedOps(ops);
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, key);
+      // Fallback per-document so a single legacy conflict never fails the whole batch
+      for (const op of ops) {
+        try {
+          if (op.type === 'set') {
+            await setDoc(doc(db, op.col, op.id), sanitizeForFirestore(op.data));
+          } else if (op.type === 'delete') {
+            await deleteDoc(doc(db, op.col, op.id));
+          }
+        } catch (docErr) {
+          handleFirestoreError(
+            docErr,
+            op.type === 'delete' ? OperationType.DELETE : OperationType.WRITE,
+            `${op.col}/${op.id}`
+          );
+        }
+      }
     }
   },
 
@@ -1116,6 +1457,27 @@ export const storageService: StorageService = {
       await commitBatchedOps(ids.map(id => ({ type: 'delete', col: key, id })));
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, key);
+    }
+  },
+
+  syncBatchLogs: async (toSave: TimeLog[], idsToDelete: string[]) => {
+    const key = KEYS.LOGS;
+    const ownedSave = toSave.map(l => withOwner(l, key));
+    let current = getLocalCollection(key).filter(log => !idsToDelete.includes(log.id));
+    ownedSave.forEach(log => {
+      const idx = current.findIndex(x => x.id === log.id);
+      if (idx >= 0) { current[idx] = log; } else { current.push(log); }
+    });
+    saveLocalCollection(key, current);
+
+    const ops: BatchOp[] = [
+      ...ownedSave.map(log => ({ type: 'set' as const, col: key, id: log.id, data: log })),
+      ...idsToDelete.map(id => ({ type: 'delete' as const, col: key, id }))
+    ];
+    try {
+      await commitBatchedOps(ops);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, key, true);
     }
   },
 

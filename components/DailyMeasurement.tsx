@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useRef } from 'react';
 import { Employee, Project, TimeLog, DailyMeasurement, Company, LogType, MeasurementEntry } from '../types';
 import { generateId } from '../src/lib/utils';
+import { parseLocalDateStr, toLocalDateStr } from '../utils/secullumMapper';
 import jsPDF from 'jspdf';
 import html2canvas from 'html2canvas';
 
@@ -30,8 +31,8 @@ export const DailyMeasurementView: React.FC<DailyMeasurementProps> = ({
   const [step, setStep] = useState<Step>('filters');
   const [selectedCompany, setSelectedCompany] = useState<string>('');
   const [selectedProject, setSelectedProject] = useState<string>('');
-  const [startDate, setStartDate] = useState<string>(new Date().toISOString().split('T')[0]);
-  const [endDate, setEndDate] = useState<string>(new Date().toISOString().split('T')[0]);
+  const [startDate, setStartDate] = useState<string>(() => toLocalDateStr(new Date()));
+  const [endDate, setEndDate] = useState<string>(() => toLocalDateStr(new Date()));
   const [dueDate, setDueDate] = useState<string>('');
   const [selectedEmployeeIds, setSelectedEmployeeIds] = useState<string[]>([]);
   const [currentEntries, setCurrentEntries] = useState<MeasurementEntry[]>([]);
@@ -49,8 +50,8 @@ export const DailyMeasurementView: React.FC<DailyMeasurementProps> = ({
   }, [employees, selectedCompany, selectedProject]);
 
   const getDaysWorked = (employeeId: string, startStr: string, endStr: string) => {
-    const start = new Date(startStr).getTime();
-    const end = new Date(endStr).getTime() + (24 * 60 * 60 * 1000) - 1;
+    const start = parseLocalDateStr(startStr, 0, 0, 0, 0).getTime();
+    const end = parseLocalDateStr(endStr, 23, 59, 59, 999).getTime();
 
     const periodLogs = logs.filter(log => 
       log.employeeId === employeeId && 
@@ -58,9 +59,9 @@ export const DailyMeasurementView: React.FC<DailyMeasurementProps> = ({
       log.timestamp <= end
     );
 
-    const days = new Set();
+    const days = new Set<string>();
     periodLogs.forEach(log => {
-      days.add(new Date(log.timestamp).toISOString().split('T')[0]);
+      days.add(toLocalDateStr(new Date(log.timestamp)));
     });
 
     return days.size;

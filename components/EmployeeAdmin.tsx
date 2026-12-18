@@ -4,6 +4,14 @@ import { ConfirmModal } from './ConfirmModal';
 import { CBO_LIST } from './cboData';
 import { maskPhone, maskCEP, maskCPF, maskCNPJ, maskRG, maskPix, generateId } from '../src/lib/utils';
 import { secullumService } from '../services/secullumService';
+import {
+  cleanDigits,
+  extractSecullumCompanyName,
+  extractSecullumJobRole,
+  findMatchingProjectIds,
+  isSecullumEmployeeDismissed,
+  mapSecullumEmployee
+} from '../utils/secullumMapper';
 
 interface EmployeeAdminProps {
   employees: Employee[];
@@ -16,6 +24,9 @@ interface EmployeeAdminProps {
   onDeleteEmployee: (id: string) => void;
   onSaveJobFunction?: (jf: JobFunction) => void;
   onFeedback?: (type: 'success' | 'error', msg: string) => void;
+  hasMoreSecullum?: boolean;
+  isLoadingMoreSecullum?: boolean;
+  onLoadMoreSecullum?: () => void;
 }
 
 type TabType = 'personal' | 'documents' | 'uniforms';
@@ -30,7 +41,10 @@ export const EmployeeAdminView: React.FC<EmployeeAdminProps> = ({
   onSaveEmployees,
   onDeleteEmployee,
   onSaveJobFunction,
-  onFeedback
+  onFeedback,
+  hasMoreSecullum = false,
+  isLoadingMoreSecullum = false,
+  onLoadMoreSecullum
 }) => {
   const [view, setView] = useState<'list' | 'form' | 'secullum'>('list');
   const [activeTab, setActiveTab] = useState<TabType>('personal');
@@ -106,28 +120,12 @@ export const EmployeeAdminView: React.FC<EmployeeAdminProps> = ({
       const primary = { ...group[0] };
       const mergedData = { ...primary.data };
 
-      // Aggregate all work location projects
-      const allProjects = new Set<string>();
-      const getProjId = (remoteEmp: any) => {
-        const obraId = Number(remoteEmp.ObraId);
-        let targetName = '';
-        if (obraId === 2) targetName = 'Residencial Haway';
-        else if (obraId === 3) targetName = 'Residencial Belle Vie';
-        else if (obraId === 4) targetName = 'Duplex Guestier';
-        if (targetName) {
-          const found = projects.find(p => p.name.toUpperCase().includes(targetName.toUpperCase()));
-          return found ? found.id : null;
-        }
-        return null;
-      };
-
-      const primaryProjId = getProjId(mergedData);
-      if (primaryProjId) allProjects.add(primaryProjId);
+      // Aggregate all work location projects using Departamento / Obra mapping
+      const allProjects = new Set<string>(findMatchingProjectIds(mergedData, projects));
 
       for (let i = 1; i < group.length; i++) {
         const other = group[i].data;
-        const otherProjId = getProjId(other);
-        if (otherProjId) allProjects.add(otherProjId);
+        findMatchingProjectIds(other, projects).forEach(pId => allProjects.add(pId));
 
         Object.keys(other).forEach(key => {
           if (!mergedData[key] && other[key] !== null && other[key] !== undefined && other[key] !== '') {
@@ -318,129 +316,13 @@ export const EmployeeAdminView: React.FC<EmployeeAdminProps> = ({
 
   // Helper to map remoteEmployee to our domain format
   const getMappedSecullumEmployee = (remoteEmp: any): Omit<Employee, 'id' | 'createdAt' | 'photoBase64'> => {
-    const name = (remoteEmp.Nome || '').toUpperCase();
-    const cpf = maskCPF(remoteEmp.Cpf || '');
-    const pis = remoteEmp.NumeroPis || '';
-    const email = remoteEmp.Email || '';
-    const phone = remoteEmp.Celular || remoteEmp.Telefone || '';
-    
-    let role = remoteEmp.FuncaoDescricao || remoteEmp.FuncaoNome || remoteEmp.CargoDescricao || remoteEmp.Cargo || 
-               (remoteEmp.Funcao ? (remoteEmp.Funcao.Descricao || remoteEmp.Funcao.Nome) : null) || '(Não informado)';
-               
-    const existingJF = jobFunctions.find(jf => jf.name.trim().toLowerCase() === role.trim().toLowerCase());
-    if (existingJF) {
-      role = existingJF.name;
-    } else {
-      role = role.trim();
-    }
-
-    const department = remoteEmp.DepartamentoDescricao || remoteEmp.DepartamentoNome || 
-                      (remoteEmp.Departamento ? (remoteEmp.Departamento.Descricao || remoteEmp.Departamento.Nome) : null) || '';
-
-    let company = '';
-    let regime: 'CLT' | 'Diarista' | 'Empreiteiro' = 'CLT';
-    const empresaId = Number(remoteEmp.EmpresaId);
-
-    let autoProjects: string[] = [];
-    const obraId = Number(remoteEmp.ObraId);
-    
-    let targetProjectName = '';
-    if (obraId === 2) targetProjectName = 'Residencial Haway';
-    else if (obraId === 3) targetProjectName = 'Residencial Belle Vie';
-    else if (obraId === 4) targetProjectName = 'Duplex Guestier';
-
-    if (targetProjectName) {
-      const foundProj = projects.find(p => p.name.toUpperCase().includes(targetProjectName.toUpperCase()));
-      if (foundProj) {
-        autoProjects = [foundProj.id];
-      }
-    }
-
-    if (Array.isArray(remoteEmp.mergedProjects)) {
-      remoteEmp.mergedProjects.forEach((pId: string) => {
-        if (!autoProjects.includes(pId)) {
-          autoProjects.push(pId);
-        }
-      });
-    }
-
-    const hmTower = companies.find(c => c.name.includes('HM TOWER'))?.name || 'HM TOWER ENGENHARIA E CONSTRUÇÕES LTDA';
-    const rks = companies.find(c => c.name.includes('RKS'))?.name || 'RKS EMPREITEIRA DE MÃO-DE-OBRA';
-    const diaristas = companies.find(c => c.name.includes('DIARISTAS'))?.name || 'DIARISTAS';
-    const producao = companies.find(c => c.name.includes('PRODUÇÃO') || c.name.includes('PRODUCAO'))?.name || 'PRODUÇÃO';
-
-    if (empresaId === 1) {
-      company = hmTower;
-      regime = 'CLT';
-    } else if (empresaId === 2) {
-      company = rks;
-      regime = 'CLT';
-    } else if (empresaId === 3) {
-      company = diaristas;
-      regime = 'Diarista';
-    } else if (empresaId === 4) {
-      company = producao;
-      regime = 'Empreiteiro';
-    } else {
-      const remoteName = remoteEmp.EmpresaNome || '';
-      company = companies.find(c => c.name.toUpperCase() === remoteName.toUpperCase())?.name || remoteName;
-    }
-
-    const rawDemissionDate = remoteEmp.DataDemissao || remoteEmp.Demissao || remoteEmp.Data_Demissao || remoteEmp.DataDemissaoFormatada;
-    const hasDemissionDate = rawDemissionDate && 
-                             rawDemissionDate !== "null" && 
-                             rawDemissionDate !== "undefined" && 
-                             rawDemissionDate !== "" && 
-                             !rawDemissionDate.toString().startsWith("0001-01-01") &&
-                             !rawDemissionDate.toString().startsWith("1900-01-01");
-    const status = hasDemissionDate ? 'Inativo' : 'Ativo';
-
-    let admissionDate = new Date().toISOString().split('T')[0];
-    if (remoteEmp.Admissao) {
-      admissionDate = remoteEmp.Admissao.split('T')[0];
-    }
-
-    return {
-      name,
-      role,
-      jobFunction: role,
-      department,
-      company,
-      projects: autoProjects,
-      admissionDate,
-      cpf,
-      birthDate: remoteEmp.Nascimento ? remoteEmp.Nascimento.split('T')[0] : '',
-      regime,
-      status,
-      email,
-      phone,
-      address: remoteEmp.Endereco || '',
-      neighborhood: remoteEmp.Bairro || '',
-      city: remoteEmp.Cidade || '',
-      state: remoteEmp.Uf || '',
-      zipCode: remoteEmp.Cep || '',
-      entryTime: '08:00',
-      exitTime: '18:00',
-      weeklyHours: 44,
-      benefits: {
-        va: { active: false, value: 0 },
-        vm: { active: false, value: 0 }
-      },
-      documents: {
-        pis: { number: pis }
-      },
-      uniforms: {
-        shoeSize: '',
-        pantsSize: 'M',
-        shirtSize: 'M'
-      }
-    };
+    return mapSecullumEmployee(remoteEmp, companies, projects, jobFunctions);
   };
 
   // Status for each employee compared to Database list
   const getSecullumEmployeeSyncStatus = (sEmp: SecullumEmployee) => {
-    const cpf = maskCPF(sEmp.data.Cpf || '');
-    const existing = employees.find(e => e.cpf === cpf);
+    const cpfDigits = cleanDigits(sEmp.data.Cpf);
+    const existing = employees.find(e => cleanDigits(e.cpf) === cpfDigits);
     if (!existing) {
       return 'não cadastrado';
     }
@@ -468,16 +350,16 @@ export const EmployeeAdminView: React.FC<EmployeeAdminProps> = ({
 
   // Synchronizes a single employee
   const handleSyncSingleEmployee = (sEmp: SecullumEmployee) => {
-    const cpf = maskCPF(sEmp.data.Cpf || '');
-    if (!cpf || !sEmp.data.Nome) {
+    const cpfDigits = cleanDigits(sEmp.data.Cpf);
+    if (!cpfDigits || !sEmp.data.Nome) {
       onFeedback?.('error', 'Funcionário sem CPF ou Nome válido para sincronização.');
       return;
     }
 
     // Save job function dynamically if needed
-    const funcName = sEmp.data.FuncaoDescricao || sEmp.data.FuncaoNome || sEmp.data.CargoDescricao || sEmp.data.Cargo || '(Não informado)';
+    const funcName = extractSecullumJobRole(sEmp.data, jobFunctions);
     const existsJF = jobFunctions.find(jf => jf.name.trim().toLowerCase() === funcName.trim().toLowerCase());
-    if (!existsJF && onSaveJobFunction) {
+    if (!existsJF && funcName !== '(Não informado)' && onSaveJobFunction) {
       onSaveJobFunction({
         id: generateId(),
         name: funcName.trim(),
@@ -486,7 +368,7 @@ export const EmployeeAdminView: React.FC<EmployeeAdminProps> = ({
     }
 
     const mapped = getMappedSecullumEmployee(sEmp.data);
-    const existingEmployee = employees.find(emp => emp.cpf === cpf);
+    const existingEmployee = employees.find(emp => cleanDigits(emp.cpf) === cpfDigits);
     const employeesToSave: Employee[] = [];
 
     if (existingEmployee) {
@@ -494,8 +376,8 @@ export const EmployeeAdminView: React.FC<EmployeeAdminProps> = ({
         ...existingEmployee,
         ...mapped,
         id: existingEmployee.id,
-        photoBase64: existingEmployee.photoBase64,
-        createdAt: existingEmployee.createdAt,
+        photoBase64: existingEmployee.photoBase64 || '',
+        createdAt: existingEmployee.createdAt ?? Date.now(),
         projects: Array.from(new Set([...(existingEmployee.projects || []), ...(mapped.projects || [])]))
       };
       employeesToSave.push(updatedEmployee);
@@ -522,13 +404,16 @@ export const EmployeeAdminView: React.FC<EmployeeAdminProps> = ({
 
     let updatedCount = 0;
     let importedCount = 0;
-    let skippedCount = 0;
     const employeesToSave: Employee[] = [];
 
     // Register any new unique job functions dynamically
-    const uniqueFunctions = Array.from(new Set(mergedSecullumEmployees.map(s => 
-      s.data.FuncaoDescricao || s.data.FuncaoNome || s.data.CargoDescricao || s.data.Cargo
-    ).filter(Boolean)));
+    const uniqueFunctions = Array.from(
+      new Set(
+        mergedSecullumEmployees
+          .map(s => extractSecullumJobRole(s.data, jobFunctions))
+          .filter(fn => fn && fn !== '(Não informado)')
+      )
+    );
     
     uniqueFunctions.forEach(funcName => {
       const exists = jobFunctions.find(jf => jf.name.trim().toLowerCase() === funcName.trim().toLowerCase());
@@ -542,23 +427,22 @@ export const EmployeeAdminView: React.FC<EmployeeAdminProps> = ({
     });
 
     for (const sEmp of mergedSecullumEmployees) {
-      const cpf = maskCPF(sEmp.data.Cpf || '');
+      const cpfDigits = cleanDigits(sEmp.data.Cpf);
       const name = sEmp.data.Nome;
-      if (!cpf || !name) {
-        skippedCount++;
+      if (!cpfDigits || !name) {
         continue;
       }
 
       const mapped = getMappedSecullumEmployee(sEmp.data);
-      const existingEmployee = employees.find(emp => emp.cpf === cpf);
+      const existingEmployee = employees.find(emp => cleanDigits(emp.cpf) === cpfDigits);
 
       if (existingEmployee) {
         const updatedEmployee: Employee = {
           ...existingEmployee,
           ...mapped,
           id: existingEmployee.id,
-          photoBase64: existingEmployee.photoBase64,
-          createdAt: existingEmployee.createdAt,
+          photoBase64: existingEmployee.photoBase64 || '',
+          createdAt: existingEmployee.createdAt ?? Date.now(),
           projects: Array.from(new Set([...(existingEmployee.projects || []), ...(mapped.projects || [])]))
         };
         employeesToSave.push(updatedEmployee);
@@ -798,25 +682,17 @@ export const EmployeeAdminView: React.FC<EmployeeAdminProps> = ({
                         <td className="px-6 py-4 font-bold text-slate-800">{sEmp.data.Nome?.toUpperCase()}</td>
                         <td className="px-6 py-4 text-slate-600">{maskCPF(sEmp.data.Cpf || '')}</td>
                         <td className="px-6 py-4 text-slate-600">
-                          {sEmp.data.FuncaoDescricao || sEmp.data.FuncaoNome || sEmp.data.CargoDescricao || sEmp.data.Cargo || '---'}
+                          {extractSecullumJobRole(sEmp.data, jobFunctions)}
                         </td>
-                        <td className="px-6 py-4 text-slate-600 font-medium">Empresa #{sEmp.data.EmpresaId}</td>
+                        <td className="px-6 py-4 text-slate-600 font-medium">
+                          {extractSecullumCompanyName(sEmp.data) || `Empresa #${sEmp.data.EmpresaId || '-'}`}
+                        </td>
                         <td className="px-6 py-4">
-                          {(() => {
-                            const demDate = sEmp.data.DataDemissao || sEmp.data.Demissao || sEmp.data.Data_Demissao || sEmp.data.DataDemissaoFormatada;
-                            const hasDemDate = demDate && 
-                                              demDate !== "null" && 
-                                              demDate !== "undefined" && 
-                                              demDate !== "" && 
-                                              !demDate.toString().startsWith("0001-01-01") &&
-                                              !demDate.toString().startsWith("1900-01-01");
-                            
-                            return hasDemDate ? (
-                              <span className="px-2 py-1 bg-rose-50 text-rose-600 rounded-lg font-bold">Inativo</span>
-                            ) : (
-                              <span className="px-2 py-1 bg-emerald-50 text-emerald-600 rounded-lg font-bold">Ativo</span>
-                            );
-                          })()}
+                          {isSecullumEmployeeDismissed(sEmp.data) ? (
+                            <span className="px-2 py-1 bg-rose-50 text-rose-600 rounded-lg font-bold">Inativo</span>
+                          ) : (
+                            <span className="px-2 py-1 bg-emerald-50 text-emerald-600 rounded-lg font-bold">Ativo</span>
+                          )}
                         </td>
                         <td className="px-6 py-4">
                           {syncStatus === 'Atualizado' && (
@@ -866,6 +742,18 @@ export const EmployeeAdminView: React.FC<EmployeeAdminProps> = ({
                 </tbody>
               </table>
             </div>
+            {hasMoreSecullum && onLoadMoreSecullum && (
+              <div className="p-4 border-t border-slate-100 flex justify-center">
+                <button
+                  type="button"
+                  onClick={onLoadMoreSecullum}
+                  disabled={isLoadingMoreSecullum}
+                  className="px-6 py-2.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold text-xs rounded-xl border border-indigo-200 transition disabled:opacity-50"
+                >
+                  {isLoadingMoreSecullum ? 'Carregando...' : 'Carregar mais registros Secullum'}
+                </button>
+              </div>
+            )}
           </div>
         </div>
       ) : (

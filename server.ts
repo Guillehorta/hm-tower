@@ -235,113 +235,213 @@ async function startServer() {
     }
   });
 
-  // Secullum API Integration
-  app.get('/api/secullum/import', async (req, res) => {
+  async function getSecullumAuthContext() {
+    const username = process.env.SECULLUM_USERNAME?.trim();
+    const password = process.env.SECULLUM_PASSWORD?.trim();
+
+    if (!username || !password) {
+      const err: any = new Error('Credenciais da API Secullum não configuradas.');
+      err.status = 400;
+      err.details = 'Por favor, configure SECULLUM_USERNAME e SECULLUM_PASSWORD nas configurações de Secrets.';
+      throw err;
+    }
+
+    const params = new URLSearchParams();
+    params.append('grant_type', 'password');
+    params.append('username', username);
+    params.append('password', password);
+    params.append('client_id', '3');
+
+    let authResponse;
     try {
-      const username = process.env.SECULLUM_USERNAME?.trim();
-      const password = process.env.SECULLUM_PASSWORD?.trim();
-
-      if (!username || !password) {
-        return res.status(400).json({ 
-          error: 'Credenciais da API Secullum não configuradas.',
-          details: 'Por favor, configure SECULLUM_USERNAME e SECULLUM_PASSWORD nas configurações de Secrets.'
-        });
-      }
-
-      // 1. Authenticate
-      console.log('Authenticating with Secullum for user:', username);
-      let authResponse;
-      try {
-        const params = new URLSearchParams();
-        params.append('grant_type', 'password');
-        params.append('username', username);
-        params.append('password', password);
-        params.append('client_id', '3');
-        params.append('client_id', '3');
-
-        authResponse = await axios.post(
-          'https://autenticador.secullum.com.br/Token', // Sync with successful test-auth
-          params,
-          {
-            headers: { 
-              'Content-Type': 'application/x-www-form-urlencoded',
-              'User-Agent': 'TowerUP/1.0'
-            },
-            timeout: 15000
-          }
-        );
-      } catch (authError: any) {
-        const errorData = authError?.response?.data;
-        if (errorData?.error === 'invalid_grant') {
-          return res.status(401).json({
-            error: 'Credenciais inválidas no Secullum.',
-            details: 'O e-mail ou senha informados nas configurações estão incorretos. Verifique os valores em Settings > Secrets.'
-          });
-        }
-        throw authError; // Re-throw to be caught by outer catch
-      }
-
-      const token = authResponse.data.access_token;
-
-      // 2. List Banks to get the bank ID
-      console.log('Listing Secullum banks...');
-      const banksResponse = await axios.get(
-        'https://autenticador.secullum.com.br/ContasSecullumExterno/ListarBancos',
-        {
-          headers: { 
-            Authorization: `Bearer ${token}`,
-            'User-Agent': 'TowerUP/1.0'
-          },
-          timeout: 20000
-        }
-      );
-
-      const banks = banksResponse.data;
-      if (!banks || banks.length === 0) {
-        return res.status(404).json({ error: 'Nenhum banco de dados encontrado no Secullum.' });
-      }
-
-      // Take the first bank, handle both id and Id casing
-      const bankId = banks[0].id || banks[0].Id;
-      
-      if (!bankId) {
-        return res.status(500).json({ 
-          error: 'Formato de banco de dados inesperado.', 
-          details: 'Não foi possível encontrar o ID do banco na resposta da API.',
-          debug: banks[0]
-        });
-      }
-
-      // 3. Import Employees
-      console.log(`Importing employees from bank ID ${bankId}...`);
-      const employeesResponse = await axios.get(
-        'https://pontowebintegracaoexterna.secullum.com.br/IntegracaoExterna/Funcionarios',
+      authResponse = await axios.post(
+        'https://autenticador.secullum.com.br/Token',
+        params,
         {
           headers: {
-            Authorization: `Bearer ${token}`,
-            secullumidbancoselecionado: bankId.toString(),
+            'Content-Type': 'application/x-www-form-urlencoded',
             'User-Agent': 'TowerUP/1.0'
           },
-          timeout: 30000
+          timeout: 15000
         }
       );
+    } catch (authError: any) {
+      const errorData = authError?.response?.data;
+      if (errorData?.error === 'invalid_grant') {
+        const err: any = new Error('Credenciais inválidas no Secullum.');
+        err.status = 401;
+        err.details = 'O e-mail ou senha informados nas configurações estão incorretos. Verifique os valores em Settings > Secrets.';
+        throw err;
+      }
+      throw authError;
+    }
 
-      res.json(employeesResponse.data);
+    const token = authResponse.data.access_token;
+
+    const banksResponse = await axios.get(
+      'https://autenticador.secullum.com.br/ContasSecullumExterno/ListarBancos',
+      {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'User-Agent': 'TowerUP/1.0'
+        },
+        timeout: 20000
+      }
+    );
+
+    const banks = Array.isArray(banksResponse.data) ? banksResponse.data : [];
+    if (banks.length === 0) {
+      const err: any = new Error('Nenhum banco de dados encontrado no Secullum.');
+      err.status = 404;
+      throw err;
+    }
+
+    const bankIds = banks
+      .map((b: any) => b.id || b.Id)
+      .filter((id: any) => id !== undefined && id !== null)
+      .map((id: any) => id.toString());
+
+    if (bankIds.length === 0) {
+      const err: any = new Error('Formato de banco de dados inesperado.');
+      err.status = 500;
+      err.details = 'Não foi possível encontrar o ID do banco na resposta da API.';
+      throw err;
+    }
+
+    return { token, bankIds, banks };
+  }
+
+  // Secullum API Integration - Employees
+  app.get('/api/secullum/import', async (req, res) => {
+    try {
+      const { token, bankIds } = await getSecullumAuthContext();
+      const allEmployees: any[] = [];
+      const seenIds = new Set<string>();
+
+      for (const bankId of bankIds) {
+        const employeesResponse = await axios.get(
+          'https://pontowebintegracaoexterna.secullum.com.br/IntegracaoExterna/Funcionarios',
+          {
+            headers: {
+              Authorization: `Bearer ${token}`,
+              secullumidbancoselecionado: bankId,
+              'User-Agent': 'TowerUP/1.0'
+            },
+            timeout: 30000
+          }
+        );
+
+        const items = Array.isArray(employeesResponse.data) ? employeesResponse.data : [];
+        for (const emp of items) {
+          const empKey = `${bankId}_${emp.Id ?? emp.id ?? emp.Cpf ?? ''}`;
+          if (!seenIds.has(empKey)) {
+            seenIds.add(empKey);
+            allEmployees.push({ ...emp, _bankId: bankId });
+          }
+        }
+      }
+
+      res.json(allEmployees);
     } catch (error: any) {
-      const step = error.config?.url?.includes('Token') ? 'Autenticação' : 
-                   error.config?.url?.includes('ListarBancos') ? 'Listagem de Bancos' : 
+      const step = error.config?.url?.includes('Token') ? 'Autenticação' :
+                   error.config?.url?.includes('ListarBancos') ? 'Listagem de Bancos' :
                    'Busca de Funcionários';
-      
+
       const url = error.config?.url || 'URL desconhecida';
-      const statusCode = error.response?.status;
-      const errorDetail = error.response?.data ? JSON.stringify(error.response.data) : error.message;
+      const statusCode = error.status || error.response?.status;
+      const errorDetail = error.details || (error.response?.data ? JSON.stringify(error.response.data) : error.message);
 
       console.error(`Secullum Import Error (${step}) at ${url}:`, errorDetail);
-      
-      res.status(statusCode || 500).json({ 
-        error: `Erro 404 ou falha na API Secullum (${step}).`,
-        details: `URL: ${url} | Status: ${statusCode} | Erro: ${errorDetail}`,
-        step: step
+
+      res.status(statusCode || 500).json({
+        error: error.message || `Erro na API Secullum (${step}).`,
+        details: error.details || `URL: ${url} | Status: ${statusCode} | Erro: ${errorDetail}`,
+        step
+      });
+    }
+  });
+
+  // Secullum API Integration - Time Punches (Batidas & FonteDados)
+  app.get('/api/secullum/batidas', async (req, res) => {
+    try {
+      const dataInicio = String(req.query.dataInicio || '').trim();
+      const dataFim = String(req.query.dataFim || '').trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(dataInicio) || !/^\d{4}-\d{2}-\d{2}$/.test(dataFim)) {
+        return res.status(400).json({
+          error: 'Parâmetros dataInicio e dataFim inválidos.',
+          details: 'Informe dataInicio e dataFim no formato YYYY-MM-DD.'
+        });
+      }
+
+      const { token, bankIds } = await getSecullumAuthContext();
+      const allBatidas: any[] = [];
+      const allFonteDados: any[] = [];
+      const allFuncionarios: any[] = [];
+
+      for (const bankId of bankIds) {
+        const headers = {
+          Authorization: `Bearer ${token}`,
+          secullumidbancoselecionado: bankId,
+          'User-Agent': 'TowerUP/1.0'
+        };
+
+        const [empResp, batidasResp, fonteResp] = await Promise.allSettled([
+          axios.get('https://pontowebintegracaoexterna.secullum.com.br/IntegracaoExterna/Funcionarios', {
+            headers,
+            timeout: 30000
+          }),
+          axios.get('https://pontowebintegracaoexterna.secullum.com.br/IntegracaoExterna/Batidas', {
+            headers,
+            params: { DataInicio: dataInicio, DataFim: dataFim },
+            timeout: 30000
+          }),
+          axios.get('https://pontowebintegracaoexterna.secullum.com.br/IntegracaoExterna/FonteDados', {
+            headers,
+            params: { DataInicio: dataInicio, DataFim: dataFim },
+            timeout: 30000
+          })
+        ]);
+
+        if (empResp.status === 'fulfilled' && Array.isArray(empResp.value.data)) {
+          empResp.value.data.forEach((e: any) => allFuncionarios.push({ ...e, _bankId: bankId }));
+        }
+        if (batidasResp.status === 'fulfilled' && Array.isArray(batidasResp.value.data)) {
+          batidasResp.value.data.forEach((b: any) => allBatidas.push({ ...b, _bankId: bankId }));
+        }
+        if (fonteResp.status === 'fulfilled' && Array.isArray(fonteResp.value.data)) {
+          fonteResp.value.data.forEach((f: any) => allFonteDados.push({ ...f, _bankId: bankId }));
+        }
+
+        if (batidasResp.status === 'rejected' && fonteResp.status === 'rejected') {
+          const reason: any = batidasResp.reason;
+          throw reason;
+        }
+      }
+
+      res.json({
+        dataInicio,
+        dataFim,
+        bankIds,
+        funcionariosCount: allFuncionarios.length,
+        funcionarios: allFuncionarios,
+        batidas: allBatidas,
+        fonteDados: allFonteDados
+      });
+    } catch (error: any) {
+      const step = error.config?.url?.includes('Token') ? 'Autenticação' :
+                   error.config?.url?.includes('ListarBancos') ? 'Listagem de Bancos' :
+                   'Busca de Batidas';
+
+      const url = error.config?.url || 'URL desconhecida';
+      const statusCode = error.status || error.response?.status;
+      const errorDetail = error.details || (error.response?.data ? JSON.stringify(error.response.data) : error.message);
+
+      console.error(`Secullum Batidas Error (${step}) at ${url}:`, errorDetail);
+
+      res.status(statusCode || 500).json({
+        error: error.message || `Erro na API Secullum (${step}).`,
+        details: error.details || `URL: ${url} | Status: ${statusCode} | Erro: ${errorDetail}`,
+        step
       });
     }
   });

@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { Employee, Project, TimeLog, LaborTracking, ConstructionUnit, Block, Floor, Unit, LogType, ServiceExecution, Supplier, CostService } from '../types';
 import { generateId } from '../src/lib/utils';
+import { shiftLocalDateStr, toLocalDateStr } from '../utils/secullumMapper';
 import { storageService } from '../services/storageService';
 import { LaborDeleteConfirmModal } from './LaborDeleteConfirmModal';
 
@@ -36,7 +37,7 @@ export const LaborTrackingView: React.FC<LaborTrackingProps> = ({
   onConfirm
 }) => {
   const [selectedProjectId, setSelectedProjectId] = useState<string>('');
-  const [selectedDate, setSelectedDate] = useState<string>(new Date().toISOString().split('T')[0]);
+  const [selectedDate, setSelectedDate] = useState<string>(() => toLocalDateStr(new Date()));
   const [deleteTarget, setDeleteTarget] = useState<{ servicePath: string, componentPath: string, executorType: 'Colaborador' | 'Prestador de Serviço' } | null>(null);
 
   const project = projects.find(p => p.id === selectedProjectId);
@@ -74,9 +75,7 @@ export const LaborTrackingView: React.FC<LaborTrackingProps> = ({
   };
 
   const changeDate = (days: number) => {
-    const date = new Date(selectedDate + 'T00:00:00');
-    date.setDate(date.getDate() + days);
-    setSelectedDate(date.toISOString().split('T')[0]);
+    setSelectedDate(shiftLocalDateStr(selectedDate, days));
   };
 
   useEffect(() => {
